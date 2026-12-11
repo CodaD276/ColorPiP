@@ -13,8 +13,8 @@ public final class PipConstants {
     public static final String BILI_PACKAGE = "tv.danmaku.bili";
     public static final String ACTION_PIP_ENTRY_COMMITTED = MODULE_PACKAGE + ".PIP_ENTRY_COMMITTED";
     public static final String PREFS_NAME = "colorpip_prefs";
-    public static final int MODULE_VERSION_CODE = 103;
-    public static final String MODULE_VERSION_NAME = "1.9.0";
+    public static final int MODULE_VERSION_CODE = 104;
+    public static final String MODULE_VERSION_NAME = "1.9.1";
 
     public static final String KEY_APPEARANCE = "appearance_mode";
     public static final String KEY_MENU_APPEARANCE = "menu_appearance_mode";

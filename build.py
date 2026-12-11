@@ -197,6 +197,8 @@ def main():
         aapt2, "link",
         "-I", android_jar,
         "--manifest", MAIN_DIR / "AndroidManifest.xml",
+        # The running SystemUI keeps these RemoteAction resource IDs across APK updates.
+        "--stable-ids", PROJECT_DIR / "stable-resource-ids.txt",
         "-A", MAIN_DIR / "assets",
         "-R", res_zip,
         "--java", gen_dir,

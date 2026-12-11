@@ -1,0 +1,12 @@
+com.local.colorpip:drawable/ic_ios_back_10 = 0x7f02000a
+com.local.colorpip:drawable/ic_ios_back_15 = 0x7f02000b
+com.local.colorpip:drawable/ic_ios_back_30 = 0x7f02000c
+com.local.colorpip:drawable/ic_ios_back_5 = 0x7f02000d
+com.local.colorpip:drawable/ic_ios_close = 0x7f02000e
+com.local.colorpip:drawable/ic_ios_fwd_10 = 0x7f02000f
+com.local.colorpip:drawable/ic_ios_fwd_15 = 0x7f020010
+com.local.colorpip:drawable/ic_ios_fwd_30 = 0x7f020011
+com.local.colorpip:drawable/ic_ios_fwd_5 = 0x7f020012
+com.local.colorpip:drawable/ic_ios_pause = 0x7f020013
+com.local.colorpip:drawable/ic_ios_pip_exit = 0x7f020014
+com.local.colorpip:drawable/ic_ios_play = 0x7f020015
