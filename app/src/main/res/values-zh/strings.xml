@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">画中画增强</string>
+    <string name="xposed_description">面向 ColorOS 16 和 17 的画中画增强模块，支持自定义控件、窗口尺寸及播放交互。</string>
+    <string name="search_apps_hint">搜索应用名称或包名</string>
+    <string name="section_status">状态与沙盒</string>
+    <string name="section_global">全局画中画默认规则</string>
+    <string name="section_apps">应用适配</string>
+    <string name="row_module_status">模块状态</string>
+    <string name="row_diagnostics">诊断与修复中心</string>
+    <string name="row_sandbox">开启画中画实时测试沙盒</string>
+    <string name="status_active">已激活</string>
+    <string name="status_restricted">权限受限</string>
+    <string name="status_inactive">未激活</string>
+    <string name="status_footer_active">在 LSPosed 中勾选「系统界面 (SystemUI)」与目标视频应用后，修改参数下次进入画中画即时生效。</string>
+    <string name="status_footer_inactive">请在 LSPosed 中启用本模块，并勾选「系统界面 (SystemUI)」「画中画增强」及所需视频软件。</string>
+    <string name="tab_custom">已独立配置</string>
+    <string name="tab_pip">画中画应用</string>
+    <string name="tab_all">全部</string>
+    <string name="btn_cancel">取消</string>
+    <string name="btn_done">完成</string>
+    <string name="loading_apps">正在扫描支持画中画的应用…</string>
+    <string name="toast_saved">已保存配置，下次进入画中画时生效</string>
+    <string name="open_source_license">开源许可证</string>
+    <string name="open_source_summary">版权所有 © 2026 ColorPiP 贡献者。本软件按 GPL-3.0-only 分发，不提供担保。你可以依据下方条款修改或再分发。</string>
+</resources>

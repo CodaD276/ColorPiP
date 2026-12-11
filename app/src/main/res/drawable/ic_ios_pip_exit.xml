@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="56"
+    android:viewportHeight="56">
+    <!-- Outer hollow PiP frame (top-left) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M21,37 L10.5,37 C7.46,37 5,34.54 5,31.5 L5,15.5 C5,12.46 7.46,10 10.5,10 L35.5,10 C38.54,10 41,12.46 41,15.5 L41,23" />
+    <!-- Diagonal restore arrow pointing toward top-left -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M22.5,25.5 L12.5,17.5 M12.5,24.5 L12.5,17.5 L19.5,17.5" />
+    <!-- Solid inner rounded rectangle (bottom-right) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M29.5,27 L46.5,27 C48.99,27 51,29.01 51,31.5 L51,41.5 C51,43.99 48.99,46 46.5,46 L29.5,46 C27.01,46 25,43.99 25,41.5 L25,31.5 C25,29.01 27.01,27 29.5,27 Z" />
+</vector>

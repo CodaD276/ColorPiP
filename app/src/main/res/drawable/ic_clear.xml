@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="20"
+    android:viewportHeight="20">
+    <!-- Filled circular clear badge with evenOdd X cutout -->
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M10,2 A8,8 0 1,0 10,18 A8,8 0 1,0 10,2 Z M7.2,6.1 L10,8.9 L12.8,6.1 L13.9,7.2 L11.1,10 L13.9,12.8 L12.8,13.9 L10,11.1 L7.2,13.9 L6.1,12.8 L8.9,10 L6.1,7.2 Z" />
+</vector>

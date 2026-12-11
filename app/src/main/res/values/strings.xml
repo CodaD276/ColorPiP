@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ColorPiP</string>
+    <string name="xposed_description">Picture-in-picture controls, sizing, and playback enhancements for ColorOS 16 and 17.</string>
+    <string name="search_apps_hint">Search app name or package</string>
+    <string name="section_status">STATUS</string>
+    <string name="section_global">GLOBAL PIP DEFAULTS</string>
+    <string name="section_apps">SUPPORTED APPS</string>
+    <string name="row_module_status">Module Status</string>
+    <string name="row_diagnostics">Diagnostics &amp; Repair Center</string>
+    <string name="row_sandbox">Live PiP Test Sandbox</string>
+    <string name="status_active">Active</string>
+    <string name="status_restricted">Restricted</string>
+    <string name="status_inactive">Inactive</string>
+    <string name="status_footer_active">Enable SystemUI (and target video apps) in LSPosed to apply changes immediately on next PiP entry.</string>
+    <string name="status_footer_inactive">Enable ColorPiP in LSPosed Manager and scope SystemUI (required), ColorPiP (self-check), and target video apps.</string>
+    <string name="tab_custom">Custom</string>
+    <string name="tab_pip">PiP Apps</string>
+    <string name="tab_all">All</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_done">Done</string>
+    <string name="loading_apps">Scanning installed apps…</string>
+    <string name="toast_saved">Saved; takes effect on next PiP entry</string>
+    <string name="open_source_license">Open-source license</string>
+    <string name="open_source_summary">Copyright © 2026 ColorPiP contributors. Distributed under GPL-3.0-only, without warranty. You may share or modify it under the terms below.</string>
+</resources>
