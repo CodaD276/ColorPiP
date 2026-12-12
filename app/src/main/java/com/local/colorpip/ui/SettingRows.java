@@ -301,6 +301,22 @@ public final class SettingRows {
         return group;
     }
 
+    static void addSeekStepRow(LinearLayout card, ThemePalette palette, String title, int current,
+                               java.util.function.IntConsumer save) {
+        int[] steps = {5, 10, 15, 30};
+        int selected = java.util.Arrays.binarySearch(steps, current);
+        if (selected < 0) {
+            selected = -selected - 1;
+            steps = java.util.Arrays.copyOf(steps, steps.length + 1);
+            System.arraycopy(steps, selected, steps, selected + 1, steps.length - selected - 1);
+            steps[selected] = current;
+        }
+        String[] labels = new String[steps.length];
+        for (int i = 0; i < steps.length; i++) labels[i] = steps[i] + " 秒";
+        final int[] values = steps;
+        addSegmentedRow(card, palette, title, labels, selected, index -> save.accept(values[index]));
+    }
+
     public static IosSegmentedControl addSegmentedRow(
             LinearLayout card,
             ThemePalette palette,

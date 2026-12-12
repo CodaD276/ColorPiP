@@ -118,7 +118,6 @@ public final class IosPipLayoutMetrics {
         boolean showSkipButtons = actionCount >= 3 && winWDp >= 175f + slack && winHDp >= 110f + slack;
 
         int cornerBtnSizePx = dpToPx(d, clamp(26f + 8f * s, 26f, 34f));
-        int cornerIconPadPx = Math.round(cornerBtnSizePx * 0.235f);
         int cornerMarginPx = dpToPx(d, clamp(Math.max(10f + 4f * s, cornerRadiusDp * 0.40f), 8f, 18f));
 
         boolean showProgressTrack = !allowTiny || winHDp >= 88f;
@@ -126,8 +125,14 @@ public final class IosPipLayoutMetrics {
         if (winHDp < 110f) {
             cornerBtnSizePx = Math.min(cornerBtnSizePx, Math.round(safeH * .26f));
             cornerMarginPx = Math.min(cornerMarginPx, Math.round(safeH * .07f));
-            cornerIconPadPx = Math.round(cornerBtnSizePx * .235f);
         }
+        // Leave each button in its own half. Spend side padding before shrinking the targets.
+        if (2 * (cornerMarginPx + cornerBtnSizePx) > safeW) {
+            int half = (safeW - dpToPx(d, 2f)) / 2;
+            cornerMarginPx = Math.max(dpToPx(d, 3f), half - cornerBtnSizePx);
+            cornerBtnSizePx = Math.max(1, half - cornerMarginPx);
+        }
+        int cornerIconPadPx = Math.round(cornerBtnSizePx * .235f);
         int trackHeightPx = Math.max(1, Math.round(Math.min(safeW * .070f, safeH * .12f)));
         float trackRadiusPx = trackHeightPx * 0.5f;
         int trackHorizMarginPx = dpToPx(d, clamp(Math.max(12f + 4f * s, cornerRadiusDp * 0.55f), 10f, 22f));

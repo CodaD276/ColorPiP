@@ -1,6 +1,8 @@
 package com.local.colorpip.core;
 
 import android.content.SharedPreferences;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Resolved effective PiP configuration for global or a specific target package.
@@ -142,39 +144,60 @@ public final class PipConfig {
     }
 
     public static PipConfig resolve(SharedPreferences prefs, String pkg) {
-        if (prefs == null) {
-            return defaults();
+        return prefs == null ? defaults() : resolve(new Values(prefs.getAll(), null), pkg);
+    }
+
+    // The same field definitions clamp installed preferences and reject invalid backups.
+    static final class Values {
+        final Map<String, ?> data;
+        final Set<String> unchecked;
+
+        Values(Map<String, ?> data, Set<String> unchecked) {
+            this.data = data;
+            this.unchecked = unchecked;
         }
+
+        private Object read(String key) {
+            if (unchecked != null) unchecked.remove(key);
+            return data.get(key);
+        }
+
+        boolean getBoolean(String key, boolean fallback) {
+            Object value = read(key);
+            return value == null ? fallback : (Boolean) value;
+        }
+
+        int number(String key, int fallback, int min, int max) {
+            Object value = read(key);
+            if (value == null) return fallback;
+            int n = (Integer) value;
+            if (unchecked != null && (n < min || n > max)) throw new IllegalArgumentException(key);
+            return clamp(n, min, max);
+        }
+    }
+
+    static PipConfig resolve(Values prefs, String pkg) {
         boolean globalEnabled = prefs.getBoolean(
                 PipConstants.KEY_GLOBAL_ENABLED, PipConstants.DEFAULT_GLOBAL_ENABLED);
-        int cornerDp = clamp(prefs.getInt(
-                PipConstants.KEY_CORNER_RADIUS_DP, PipConstants.DEFAULT_CORNER_RADIUS_DP), 0, 36);
+        int cornerDp = prefs.number(PipConstants.KEY_CORNER_RADIUS_DP, PipConstants.DEFAULT_CORNER_RADIUS_DP, 0, 36);
         boolean allowTiny = prefs.getBoolean(PipConstants.KEY_ALLOW_TINY_PIP, false);
-        boolean closeOnCompletion = prefs.contains(PipConstants.KEY_CLOSE_ON_COMPLETION)
-                ? prefs.getBoolean(PipConstants.KEY_CLOSE_ON_COMPLETION, false)
-                : prefs.getAll().isEmpty() && PipConstants.DEFAULT_CLOSE_ON_COMPLETION;
-        int defaultW = clamp(prefs.getInt(
-                PipConstants.KEY_DEFAULT_WIDTH_PCT, PipConstants.DEFAULT_WIDTH_PCT), 45, 92);
-        int minW = clamp(prefs.getInt(
-                PipConstants.KEY_MIN_WIDTH_PCT, PipConstants.DEFAULT_MIN_WIDTH_PCT), PipSizing.MIN_PERCENT, 75);
-        int maxW = clamp(prefs.getInt(
-                PipConstants.KEY_MAX_WIDTH_PCT, PipConstants.DEFAULT_MAX_WIDTH_PCT), 65, 100);
-        int edgeDp = clamp(prefs.getInt(
-                PipConstants.KEY_EDGE_MARGIN_DP, PipConstants.DEFAULT_EDGE_MARGIN_DP), 0, 24);
+        boolean closeOnCompletion = prefs.getBoolean(PipConstants.KEY_CLOSE_ON_COMPLETION,
+                prefs.data.isEmpty() && PipConstants.DEFAULT_CLOSE_ON_COMPLETION);
+        int defaultW = prefs.number(PipConstants.KEY_DEFAULT_WIDTH_PCT, PipConstants.DEFAULT_WIDTH_PCT,
+                PipConstants.MIN_DEFAULT_WIDTH, PipConstants.MAX_DEFAULT_WIDTH);
+        int minW = prefs.number(PipConstants.KEY_MIN_WIDTH_PCT, PipConstants.DEFAULT_MIN_WIDTH_PCT, PipSizing.MIN_PERCENT, 75);
+        int maxW = prefs.number(PipConstants.KEY_MAX_WIDTH_PCT, PipConstants.DEFAULT_MAX_WIDTH_PCT, 65, 100);
+        int edgeDp = prefs.number(PipConstants.KEY_EDGE_MARGIN_DP, PipConstants.DEFAULT_EDGE_MARGIN_DP, 0, 24);
         boolean freeFloat = prefs.getBoolean(
                 PipConstants.KEY_FREE_FLOAT, PipConstants.DEFAULT_FREE_FLOAT);
         boolean disableDragDismiss = prefs.getBoolean(
                 PipConstants.KEY_DISABLE_DRAG_DISMISS, PipConstants.DEFAULT_DISABLE_DRAG_DISMISS);
-        int springPreset = clamp(prefs.getInt(
-                PipConstants.KEY_SPRING_PRESET, PipConstants.DEFAULT_SPRING_PRESET), 0, 3);
-        int menuStyle = clamp(prefs.getInt(
-                PipConstants.KEY_MENU_STYLE, PipConstants.DEFAULT_MENU_STYLE), 0, 1);
-        int iosRenderMode = clamp(prefs.getInt(
-                PipConstants.KEY_IOS_RENDER_MODE, PipConstants.DEFAULT_IOS_RENDER_MODE), 0, 1);
+        int springPreset = prefs.number(PipConstants.KEY_SPRING_PRESET, PipConstants.DEFAULT_SPRING_PRESET, 0, 3);
+        int menuStyle = prefs.number(PipConstants.KEY_MENU_STYLE, PipConstants.DEFAULT_MENU_STYLE, 0, 1);
+        int iosRenderMode = prefs.number(PipConstants.KEY_IOS_RENDER_MODE, PipConstants.DEFAULT_IOS_RENDER_MODE, 0, 1);
         boolean customSeek = prefs.getBoolean(
                 PipConstants.KEY_CUSTOM_MENU_SEEK, PipConstants.DEFAULT_CUSTOM_MENU_SEEK);
-        int seekStep = clamp(prefs.getInt(
-                PipConstants.KEY_SEEK_STEP_SEC, PipConstants.DEFAULT_SEEK_STEP_SEC), 3, 60);
+        int seekStep = prefs.number(PipConstants.KEY_SEEK_STEP_SEC, PipConstants.DEFAULT_SEEK_STEP_SEC, 3, 60);
         boolean fpsSynergy = prefs.getBoolean(
                 PipConstants.KEY_FRAME_RATE_SYNERGY, PipConstants.DEFAULT_FRAME_RATE_SYNERGY);
         boolean suppressHdr = prefs.getBoolean(
@@ -183,10 +206,8 @@ public final class PipConfig {
                 PipConstants.KEY_EDGE_GUARD, PipConstants.DEFAULT_EDGE_GUARD);
         boolean unlockAr = prefs.getBoolean(
                 PipConstants.KEY_UNLOCK_ASPECT_RATIO, PipConstants.DEFAULT_UNLOCK_ASPECT_RATIO);
-        int doubleTapMode = clamp(prefs.getInt(
-                PipConstants.KEY_DOUBLE_TAP_MODE, PipConstants.DEFAULT_DOUBLE_TAP_MODE), 0, 2);
-        int menuTimeoutMs = clamp(prefs.getInt(
-                PipConstants.KEY_MENU_TIMEOUT_MS, PipConstants.DEFAULT_MENU_TIMEOUT_MS), 1000, 8000);
+        int doubleTapMode = prefs.number(PipConstants.KEY_DOUBLE_TAP_MODE, PipConstants.DEFAULT_DOUBLE_TAP_MODE, 0, 2);
+        int menuTimeoutMs = prefs.number(PipConstants.KEY_MENU_TIMEOUT_MS, PipConstants.DEFAULT_MENU_TIMEOUT_MS, 1000, 8000);
         boolean rememberPipSize = prefs.getBoolean(
                 PipConstants.KEY_REMEMBER_PIP_SIZE, PipConstants.DEFAULT_REMEMBER_PIP_SIZE);
 
@@ -202,25 +223,20 @@ public final class PipConfig {
         if (pkg != null && !pkg.isEmpty()) {
             hasOverride = prefs.getBoolean(
                     PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false);
-            if (hasOverride) {
-                cornerDp = clamp(prefs.getInt(
-                        PipConstants.appKey(pkg, PipConstants.SUFFIX_CORNER_DP), cornerDp), 0, 36);
-                defaultW = clamp(prefs.getInt(
-                        PipConstants.appKey(pkg, PipConstants.SUFFIX_DEFAULT_WIDTH_PCT), defaultW), 30, 90);
-                seekStep = clamp(prefs.getInt(
-                        PipConstants.appKey(pkg, PipConstants.SUFFIX_SEEK_STEP_SEC), seekStep), 3, 60);
+            if (hasOverride || prefs.unchecked != null) {
+                cornerDp = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_CORNER_DP), cornerDp, 0, 36);
+                defaultW = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_DEFAULT_WIDTH_PCT), defaultW,
+                        30, PipConstants.MAX_DEFAULT_WIDTH);
+                seekStep = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_SEEK_STEP_SEC), seekStep, 3, 60);
                 suppressHdr = prefs.getBoolean(
                         PipConstants.appKey(pkg, PipConstants.SUFFIX_SUPPRESS_HDR), suppressHdr);
                 audioGuard = prefs.getBoolean(
                         PipConstants.appKey(pkg, PipConstants.SUFFIX_AUDIO_GUARD), audioGuard);
                 danmakuKeep = prefs.getBoolean(
                         PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_KEEP), danmakuKeep);
-                danmakuScale = clamp(prefs.getInt(
-                        PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_SCALE_PCT), danmakuScale), 80, 260);
-                subtitleScale = clamp(prefs.getInt(
-                        PipConstants.appKey(pkg, PipConstants.SUFFIX_SUBTITLE_SCALE_PCT), subtitleScale), 80, 240);
-                danmakuArea = clamp(prefs.getInt(
-                        PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_AREA), danmakuArea), 0, 2);
+                danmakuScale = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_SCALE_PCT), danmakuScale, 80, 260);
+                subtitleScale = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_SUBTITLE_SCALE_PCT), subtitleScale, 80, 240);
+                danmakuArea = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_AREA), danmakuArea, 0, 2);
                 danmakuAvoidSub = prefs.getBoolean(
                         PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_AVOID_SUB), danmakuAvoidSub);
                 fallbackPip = prefs.getBoolean(
@@ -228,6 +244,7 @@ public final class PipConfig {
             }
         }
 
+        if (prefs.unchecked != null && minW > maxW) throw new IllegalArgumentException("width limits");
         defaultW = clamp(defaultW, minW, Math.max(minW, maxW));
         maxW = Math.max(minW, maxW);
         return new PipConfig(

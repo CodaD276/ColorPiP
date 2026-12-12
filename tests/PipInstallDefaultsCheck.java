@@ -42,6 +42,12 @@ public final class PipInstallDefaultsCheck {
         check(Map.of(PipConstants.KEY_GLOBAL_ENABLED, true), false);
         check(Map.of(PipConstants.KEY_CLOSE_ON_COMPLETION, false), false);
         check(Map.of(PipConstants.KEY_CLOSE_ON_COMPLETION, true), true);
+        for (String pkg : new String[]{"org.example.mobility", "org.example.accessibility", "org.example.video"}) {
+            if (PipConstants.defaultFallbackPip(pkg)) throw new AssertionError(pkg);
+        }
+        for (String pkg : new String[]{"tv.danmaku.bili", "com.bilibili.app.in", "tv.danmaku.bilibilihd"}) {
+            if (!PipConstants.defaultFallbackPip(pkg)) throw new AssertionError(pkg);
+        }
         System.out.println("Fresh install, legacy implicit off, explicit off/on, global and app resolution passed.");
     }
 }

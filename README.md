@@ -7,11 +7,11 @@
 <p align="center">Flexible sizing, glass controls, and playback gestures for ColorOS picture-in-picture.</p>
 
 <p align="center">
-  <img src="docs/readme-badges.png" width="403" alt="ColorOS 16–17 · LSPosed API 93+ · 1.9.0 preview · GPL-3.0-only" />
+  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.9.2 preview · GPL-3.0-only</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/CodaD276/ColorPiP/releases"><strong>Download APK</strong></a> ·
+  <a href="https://github.com/CodaD276/ColorPiP/releases"><strong>Download a released APK</strong></a> ·
   <a href="#compatibility">Compatibility</a> ·
   <a href="#install-and-use">Install</a> ·
   <a href="#build-from-source">Build</a> ·
@@ -29,9 +29,9 @@
 
 ## Compatibility
 
-| System | 1.9.0 preview status |
+| System | 1.9.2 preview status |
 | --- | --- |
-| **ColorOS 17** | PiP2, settings access, the sandbox, and Bilibili SDR/HDR PiP verified on one OPPO phone. |
+| **ColorOS 17** | Tested on one OPPO phone running PiP2 with the sandbox, Chrome, Bilibili SDR and Dolby Vision, and YouTube HDR. Peak brightness has not been measured. |
 | **ColorOS 16** | Shared legacy PiP and PiP2 interfaces adapted. On-device testing is pending. |
 | **Other models and firmware** | Regional firmware, foldables, and additional models are pending verification. |
 
@@ -57,7 +57,7 @@ Use Python 3, JDK 17+, Android SDK Platform 36, and Build Tools 36.0.0. Set `JAV
 python build.py
 ```
 
-The development APK is written to `dist/ColorPiP-v1.9.0-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
+The development APK is written to `dist/ColorPiP-v1.9.2-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
 
 ## License
 

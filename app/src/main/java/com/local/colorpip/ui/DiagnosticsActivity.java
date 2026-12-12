@@ -39,6 +39,7 @@ import com.local.colorpip.core.DiagLogBuffer;
 import com.local.colorpip.core.ModuleStatus;
 import com.local.colorpip.core.PipConfig;
 import com.local.colorpip.core.PipConstants;
+import com.local.colorpip.core.ConfigSignals;
 import com.local.colorpip.core.PrefsStore;
 import com.local.colorpip.core.ShellRepairHelper;
 
@@ -62,6 +63,7 @@ import java.util.concurrent.Executors;
  */
 public class DiagnosticsActivity extends AppearanceActivity {
 
+    static final long PING_TIMEOUT_MS = 1500L;
     private static final int REQ_EXPORT_LOG = 4001;
 
     private static final class DiagReport {
@@ -72,13 +74,10 @@ public class DiagnosticsActivity extends AppearanceActivity {
         boolean sysUiAlive;
         int sysUiVersionCode;
         String sysUiVersionName = "";
-        int sysUiPid;
         boolean sysUiPrefsReadable;
         boolean sysUiShellSupported;
         String sysUiShellRuntime = "";
         boolean sysUiG2Ready;
-        String sysUiActivePkg = "";
-        String sysUiRingLogs = "";
         String lspFilteredLogs = "";
         final List<AppDiagItem> appItems = new ArrayList<>();
     }
@@ -444,8 +443,6 @@ public class DiagnosticsActivity extends AppearanceActivity {
         collectTargetAppsStatus(report);
 
         // Fire non-blocking ordered broadcast handshake to SystemUI
-        Intent ping = new Intent(PipConstants.ACTION_DIAG_PING)
-                .setPackage(PipConstants.SYSTEMUI_PACKAGE);
         final boolean[] pingFinished = {false};
 
         BroadcastReceiver resultReceiver = new BroadcastReceiver() {
@@ -460,20 +457,17 @@ public class DiagnosticsActivity extends AppearanceActivity {
                     report.sysUiAlive = true;
                     report.sysUiVersionCode = extras.getInt("version_code", 0);
                     report.sysUiVersionName = extras.getString("version_name", "");
-                    report.sysUiPid = extras.getInt("pid", 0);
                     report.sysUiPrefsReadable = extras.getBoolean("prefs_readable", false);
                     report.sysUiShellSupported = extras.getBoolean("shell_supported", extras.getBoolean("pip2_ready"));
                     report.sysUiShellRuntime = extras.getString("shell_runtime", "");
                     report.sysUiG2Ready = extras.getBoolean("g2_ready", false);
-                    report.sysUiActivePkg = extras.getString("active_pkg", "");
-                    report.sysUiRingLogs = extras.getString("sysui_logs", "");
                 }
                 completeDiagnosticsTail(report);
             }
         };
 
         try {
-            sendOrderedBroadcast(ping, null, resultReceiver, mainHandler, RESULT_CANCELED, null, null);
+            ConfigSignals.ping(this, resultReceiver, mainHandler);
         } catch (Throwable ignored) {
             pingFinished[0] = true;
             completeDiagnosticsTail(report);
@@ -488,7 +482,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
                     completeDiagnosticsTail(report);
                 }
             }
-        }, 420L);
+        }, PING_TIMEOUT_MS);
     }
 
     private void completeDiagnosticsTail(final DiagReport report) {
@@ -585,7 +579,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         }
         summarySubtitleView.setText(deviceEnvLine() + "\n"
                 + (r.sysUiAlive
-                ? "SystemUI 内存版本: v" + r.sysUiVersionName + " (" + r.sysUiVersionCode + ") · PID " + r.sysUiPid
+                ? "SystemUI 内存版本: v" + r.sysUiVersionName + " (" + r.sysUiVersionCode + ")"
                 : "SystemUI 未响应。请检查 LSPosed 的系统界面作用域和重启状态。"));
 
         topologyContainer.removeAllViews();
@@ -619,7 +613,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         String l2Status;
         int l2Color;
         if (r.sysServerLiveProbe) {
-            l2Status = "已就绪 (v1.6.0)";
+            l2Status = "已就绪";
             l2Color = palette.systemGreen;
         } else if (r.sysServerLogActive) {
             l2Status = "已挂载旧版";
@@ -671,9 +665,6 @@ public class DiagnosticsActivity extends AppearanceActivity {
                             : r.sysUiShellRuntime)
                     .append(" · 硬件 G2 圆角: ").append(r.sysUiG2Ready ? "可用" : "降级普通圆角")
                     .append("\nSystemUI 读配置: ").append(r.sysUiPrefsReadable ? "正常" : "不可读");
-            if (r.sysUiActivePkg != null && !r.sysUiActivePkg.isEmpty()) {
-                l3Detail.append(" · 最近小窗: ").append(r.sysUiActivePkg);
-            }
         } else {
             l3Detail.append("未收到 v").append(PipConstants.MODULE_VERSION_NAME).append(" 实时握手应答。\n")
                     .append("若你刚刚升级模块 APK，请点击右侧「重启 SystemUI」令内存热更新（不会重启手机）。");
@@ -1027,7 +1018,6 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 .append(", LogDetected=").append(r.sysServerLogActive).append('\n');
         sb.append("L3 SystemUIAlive=").append(r.sysUiAlive)
                 .append(", Version=").append(r.sysUiVersionName).append(" (").append(r.sysUiVersionCode).append(')')
-                .append(", PID=").append(r.sysUiPid)
                 .append(", ShellSupported=").append(r.sysUiShellSupported)
                 .append(", ShellRuntime=").append(r.sysUiShellRuntime)
                 .append(", G2Corner=").append(r.sysUiG2Ready)
@@ -1062,9 +1052,6 @@ public class DiagnosticsActivity extends AppearanceActivity {
         String uiRing = DiagLogBuffer.dump();
         if (!uiRing.isEmpty()) {
             sb.append("--- App/UI ---\n").append(maskTextPackagesIfNeeded(uiRing, r, maskThirdPartyPkgs)).append('\n');
-        }
-        if (r.sysUiRingLogs != null && !r.sysUiRingLogs.isEmpty()) {
-            sb.append("--- SystemUI ---\n").append(maskTextPackagesIfNeeded(r.sysUiRingLogs, r, maskThirdPartyPkgs)).append('\n');
         }
         if (r.lspFilteredLogs != null && !r.lspFilteredLogs.isEmpty()) {
             sb.append("\n[4] LSPosed Filtered [ColorPiP] Logs\n");

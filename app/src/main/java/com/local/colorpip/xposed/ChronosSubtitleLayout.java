@@ -33,7 +33,7 @@ final class ChronosSubtitleLayout {
         }
         XposedBridge.hookAllMethods(type, "nativeExtractContentsIfNeeded", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
-                if (!Boolean.TRUE.equals(param.getResult()) || param.args.length != 1) return;
+                if (!NativePipBridgeHook.bridgeEnabled() || !Boolean.TRUE.equals(param.getResult()) || param.args.length != 1) return;
                 try {
                     Object directory = sandbox.invoke(param.thisObject, param.args[0]);
                     if (directory instanceof String) inspectDirectory((String) directory);

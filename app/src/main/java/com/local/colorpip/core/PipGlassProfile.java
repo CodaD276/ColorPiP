@@ -86,12 +86,13 @@ public final class PipGlassProfile {
         this.percentages = percentages;
     }
 
-    public static PipGlassProfile read(SharedPreferences prefs) {
+    static PipGlassProfile read(PipConfig.Values prefs) {
         int[] values = new int[CONTROLS.length];
         for (Control control : CONTROLS) {
-            values[control.ordinal()] = prefs.getInt(control.key, DEFAULT.percent(control));
+            values[control.ordinal()] = prefs.number(control.key, control.defaultValue,
+                    control.minValue(), control.maxValue());
         }
-        return fromValues(values, DEFAULT);
+        return new PipGlassProfile(values);
     }
 
     public static PipGlassProfile fromValues(int[] values, PipGlassProfile defaultProfile) {

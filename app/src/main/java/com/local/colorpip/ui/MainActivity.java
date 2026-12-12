@@ -48,6 +48,7 @@ import com.local.colorpip.core.PipConfig;
 import com.local.colorpip.core.PipSizing;
 import com.local.colorpip.core.PipGlassProfile;
 import com.local.colorpip.core.PipConstants;
+import com.local.colorpip.core.ConfigSignals;
 import com.local.colorpip.core.PrefsStore;
 
 import java.io.ByteArrayOutputStream;
@@ -82,8 +83,6 @@ public class MainActivity extends AppearanceActivity {
     private static final int REQ_BACKUP_EXPORT = 3001;
     private static final int REQ_BACKUP_IMPORT = 3002;
 
-    private static final int[] SEEK_STEPS = {5, 10, 15, 30};
-    private static final String[] SEEK_LABELS = {"5 秒", "10 秒", "15 秒", "30 秒"};
     private static final String[] SPRING_LABELS = {"iOS 丝滑", "干脆", "柔和弹", "原生"};
     private static final String[] MENU_STYLE_LABELS = {"经典排版", "仿 iOS"};
     private static final String[] IOS_RENDER_LABELS = {"偏重视觉", "偏重性能"};
@@ -205,11 +204,23 @@ public class MainActivity extends AppearanceActivity {
                     }
                 }
                 String raw = new String(baos.toByteArray(), StandardCharsets.UTF_8);
-                if (prefsStore.importFromJsonString(this, raw)) {
-                    Toast.makeText(this, "已从备份恢复全部配置", Toast.LENGTH_SHORT).show();
-                    recreate();
-                } else {
-                    Toast.makeText(this, "备份文件格式无效", Toast.LENGTH_SHORT).show();
+                PrefsStore.ImportResult result = prefsStore.importBackup(raw);
+                switch (result) {
+                    case SAVED:
+                    case SYNC_FAILED:
+                        Toast.makeText(this, result == PrefsStore.ImportResult.SAVED
+                                ? "已从备份恢复全部配置" : "配置已保存，跨进程同步失败，请在诊断中心重新同步",
+                                Toast.LENGTH_LONG).show();
+                        recreate();
+                        break;
+                    case WRITE_FAILED:
+                        Toast.makeText(this, "保存失败，已保留原配置", Toast.LENGTH_LONG).show();
+                        break;
+                    case RESTORE_FAILED:
+                        Toast.makeText(this, "存储写入失败，请检查可用空间并核对原配置", Toast.LENGTH_LONG).show();
+                        break;
+                    default:
+                        Toast.makeText(this, "备份格式、版本或设置值无效，原配置未更改", Toast.LENGTH_LONG).show();
                 }
             } catch (Throwable t) {
                 Toast.makeText(this, "导入失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
@@ -466,7 +477,7 @@ public class MainActivity extends AppearanceActivity {
         final String warning = "继续缩小可能使弹幕和字幕难以阅读，部分控件可能显示不全或难以点击。";
         final IosSwitchView[] tinySwitch = new IosSwitchView[1];
         final android.widget.SeekBar[] sizes = new android.widget.SeekBar[3];
-        final int[] lower = {PipSizing.MIN_PERCENT, 45, 65};
+        final int[] lower = {PipSizing.MIN_PERCENT, PipConstants.MIN_DEFAULT_WIDTH, 65};
         final int normalMinimum = Math.min(75, Math.max(lower[0], (int) Math.ceil(
                 previewPipSize(dm, lower[0], g.edgeMarginDp, false)[0] * 100.0
                         / Math.min(dm.widthPixels, dm.heightPixels))));
@@ -492,7 +503,7 @@ public class MainActivity extends AppearanceActivity {
                             .setOnCancelListener(dialog -> tinySwitch[0].setChecked(false, true))
                             .show();
                 });
-        final int[] upper = {75, 92, 100};
+        final int[] upper = {75, PipConstants.MAX_DEFAULT_WIDTH, 100};
         final int[] current = {g.minWidthPct, g.defaultWidthPct, g.maxWidthPct};
         final int[] defaults = {PipConstants.DEFAULT_MIN_WIDTH_PCT,
                 PipConstants.DEFAULT_WIDTH_PCT, PipConstants.DEFAULT_MAX_WIDTH_PCT};
@@ -641,14 +652,10 @@ public class MainActivity extends AppearanceActivity {
                     }
                 });
         physicsCard.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSegmentedRow(physicsCard, palette, "全局默认快进步长", SEEK_LABELS, seekIndex(g.seekStepSec),
-                new IosSegmentedControl.OnSegmentSelectedListener() {
-                    @Override
-                    public void onSegmentSelected(int index) {
-                        prefsStore.putInt(PipConstants.KEY_SEEK_STEP_SEC, SEEK_STEPS[index]);
-                        notifySaved();
-                    }
-                });
+        SettingRows.addSeekStepRow(physicsCard, palette, "全局默认快进步长", g.seekStepSec, seconds -> {
+            prefsStore.putInt(PipConstants.KEY_SEEK_STEP_SEC, seconds);
+            notifySaved();
+        });
         physicsCard.addView(SettingRows.insetSeparator(this, palette));
         LinearLayout gestureAdvGroup = SettingRows.addCollapsibleGroup(
                 physicsCard, palette, "展开拖拽手感与防误触项 ▾", "收起拖拽手感与防误触项 ▴");
@@ -1107,10 +1114,8 @@ public class MainActivity extends AppearanceActivity {
 
         final int gen = ++pingGeneration;
         final boolean[] handled = {false};
-        Intent ping = new Intent(PipConstants.ACTION_DIAG_PING)
-                .setPackage(PipConstants.SYSTEMUI_PACKAGE);
         try {
-            sendOrderedBroadcast(ping, null, new BroadcastReceiver() {
+            ConfigSignals.ping(this, new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
                     if (gen != pingGeneration || handled[0]) {
@@ -1124,7 +1129,7 @@ public class MainActivity extends AppearanceActivity {
                     String sysVer = (extras != null) ? extras.getString("version_name", "") : "";
                     updateHandshakeBanner(alive, sysCode, sysVer);
                 }
-            }, mainHandler, RESULT_CANCELED, null, null);
+            }, mainHandler);
         } catch (Throwable ignored) {
             handled[0] = true;
             updateHandshakeBanner(false, 0, "");
@@ -1134,11 +1139,11 @@ public class MainActivity extends AppearanceActivity {
             @Override
             public void run() {
                 if (gen == pingGeneration && !handled[0]) {
-                    handled[0] = true;
+                    // A delayed reply for this generation can still clear the warning.
                     updateHandshakeBanner(false, 0, "");
                 }
             }
-        }, 380L);
+        }, DiagnosticsActivity.PING_TIMEOUT_MS);
     }
 
     private void updateHandshakeBanner(boolean sysUiAlive, int sysCode, String sysVer) {
@@ -1342,14 +1347,6 @@ public class MainActivity extends AppearanceActivity {
         return 2; // 3500ms default
     }
 
-    private static int seekIndex(int sec) {
-        for (int i = 0; i < SEEK_STEPS.length; i++) {
-            if (SEEK_STEPS[i] == sec) {
-                return i;
-            }
-        }
-        return 1;
-    }
 
     private final class AppListAdapter extends BaseAdapter {
         @Override

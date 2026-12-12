@@ -59,8 +59,6 @@ public final class AppConfigSheetDialog {
         void onClearOverride(String packageName);
     }
 
-    private static final int[] SEEK_STEPS = {5, 10, 15, 30};
-    private static final String[] SEEK_LABELS = {"5 秒", "10 秒", "15 秒", "30 秒"};
     private static final String[] DANMAKU_AREA_LABELS = {"全屏显示", "顶部 1/3", "顶部 1/2"};
 
     private final Activity activity;
@@ -208,7 +206,8 @@ public final class AppConfigSheetDialog {
                     }
                 });
         cardWin.addView(SettingRows.insetSeparator(activity, palette));
-        SettingRows.addSliderRow(cardWin, palette, "默认开启宽度", 45, 92, defaultWidthPct,
+        SettingRows.addSliderRow(cardWin, palette, "默认开启宽度", PipConstants.MIN_DEFAULT_WIDTH,
+                PipConstants.MAX_DEFAULT_WIDTH, defaultWidthPct,
                 PipConstants.DEFAULT_WIDTH_PCT,
                 new SettingRows.ValueFormatter() {
                     @Override
@@ -223,13 +222,7 @@ public final class AppConfigSheetDialog {
                     }
                 });
         cardWin.addView(SettingRows.insetSeparator(activity, palette));
-        SettingRows.addSegmentedRow(cardWin, palette, "快进 / 快退步长", SEEK_LABELS, seekIndex(seekStepSec),
-                new IosSegmentedControl.OnSegmentSelectedListener() {
-                    @Override
-                    public void onSegmentSelected(int index) {
-                        seekStepSec = SEEK_STEPS[index];
-                    }
-                });
+        SettingRows.addSeekStepRow(cardWin, palette, "快进 / 快退步长", seekStepSec, seconds -> seekStepSec = seconds);
         cardWin.addView(SettingRows.insetSeparator(activity, palette));
         SettingRows.addSwitchRow(
                 cardWin,
@@ -265,7 +258,7 @@ public final class AppConfigSheetDialog {
                 cardDm,
                 palette,
                 "一键接管为原生画中画",
-                "自动接管后台退出流程，屏蔽自绘悬浮窗与后台听视频冲突，兼容杜比视界/HDR，返回应用无缝续播",
+                "播放视频时使用系统小窗，听视频时不弹窗。首次为其他播放器开启后，请重启该播放器。",
                 fallbackPip,
                 new SettingRows.BoolValueCallback() {
                     @Override
@@ -615,12 +608,4 @@ public final class AppConfigSheetDialog {
         }
     }
 
-    private static int seekIndex(int sec) {
-        for (int i = 0; i < SEEK_STEPS.length; i++) {
-            if (SEEK_STEPS[i] == sec) {
-                return i;
-            }
-        }
-        return 1;
-    }
 }

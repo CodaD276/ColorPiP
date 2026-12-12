@@ -5,7 +5,6 @@ import android.app.PictureInPictureParams;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -34,7 +33,9 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.local.colorpip.core.ConfigSignals;
 import com.local.colorpip.core.PipConfig;
+import com.local.colorpip.core.PipDisplay;
 import com.local.colorpip.core.PipConstants;
 import com.local.colorpip.core.PrefsStore;
 
@@ -67,7 +68,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
     private long playbackPositionMs = 45_000L;
     private final long durationMs = 600_000L;
     private long lastTickMs;
-    private boolean resumed, displayReady;
+    private boolean started, displayReady;
 
     private void advanceClock() {
         long now = SystemClock.elapsedRealtime();
@@ -75,10 +76,20 @@ public final class PipSandboxActivity extends AppearanceActivity {
         lastTickMs = now;
     }
 
-    private void syncDrawing() {
+    private void syncPlayback() {
         handler.removeCallbacks(loopRunnable);
-        displayReady = com.local.colorpip.core.PipDisplay.isVisible(this);
-        if (displayReady && (resumed || isInPictureInPictureMode())) handler.post(loopRunnable);
+        // ColorOS can keep a dismissed sandbox stopped in Recents. A locked
+        // pinned task still owns its session, a dismissed task does not.
+        if (started || isInPictureInPictureMode()) {
+            if (mediaSession == null) {
+                advanceClock();
+                initMediaSession();
+            }
+        } else {
+            releaseMediaSession();
+        }
+        displayReady = started && PipDisplay.isVisible(this);
+        if (displayReady) handler.post(loopRunnable);
     }
 
     private int aspectMode = 0; // 0 = 16:9, 1 = 21:9
@@ -111,10 +122,10 @@ public final class PipSandboxActivity extends AppearanceActivity {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (!PipConstants.ACTION_CONFIG_CHANGED.equals(intent.getAction())) {
-                    syncDrawing();
+                    syncPlayback();
                     return;
                 }
-                if (prefsStore != null) {
+                if (ConfigSignals.trusted(this) && prefsStore != null) {
                     liveConfig = prefsStore.getGlobalConfig();
                     if (videoView != null) {
                         videoView.drawFrame();
@@ -122,13 +133,8 @@ public final class PipSandboxActivity extends AppearanceActivity {
                 }
             }
         };
-        IntentFilter cfgFilter = new IntentFilter(PipConstants.ACTION_CONFIG_CHANGED);
-        com.local.colorpip.core.PipDisplay.watch(cfgFilter);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(configReceiver, cfgFilter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(configReceiver, cfgFilter);
-        }
+        ConfigSignals.register(this, configReceiver, false);
+        PipDisplay.register(this, configReceiver, false);
 
         Window w = getWindow();
         if (w != null && Build.VERSION.SDK_INT >= 30) {
@@ -144,7 +150,6 @@ public final class PipSandboxActivity extends AppearanceActivity {
 
         buildControlOverlay(root);
         setContentView(root);
-        initMediaSession();
         updatePiPParams();
     }
 
@@ -371,7 +376,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
     @Override
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
-        syncDrawing();
+        syncPlayback();
         if (controlOverlay != null) {
             controlOverlay.setVisibility(isInPictureInPictureMode ? View.GONE : View.VISIBLE);
         }
@@ -384,15 +389,20 @@ public final class PipSandboxActivity extends AppearanceActivity {
         if (prefsStore != null) {
             liveConfig = prefsStore.getGlobalConfig();
         }
-        resumed = true;
-        syncDrawing();
     }
 
     @Override
-    protected void onPause() {
-        super.onPause();
-        resumed = false;
-        syncDrawing();
+    protected void onStart() {
+        super.onStart();
+        started = true;
+        syncPlayback();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        started = false;
+        syncPlayback();
     }
 
     @Override
@@ -405,6 +415,10 @@ public final class PipSandboxActivity extends AppearanceActivity {
             } catch (Throwable ignored) {}
             configReceiver = null;
         }
+        releaseMediaSession();
+    }
+
+    private void releaseMediaSession() {
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();
@@ -431,7 +445,8 @@ public final class PipSandboxActivity extends AppearanceActivity {
         public void surfaceCreated(SurfaceHolder holder) {
             holderReady = true;
             applySandboxSurfaceRate();
-                drawFrame();
+            // A pinned activity may get a new surface without being resumed.
+            syncPlayback();
         }
 
         @Override

@@ -29,7 +29,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Process;
+import com.local.colorpip.core.ConfigSignals;
 import android.os.SystemClock;
 import android.util.Size;
 import android.view.Gravity;
@@ -162,7 +162,6 @@ public final class SystemUiPipHook {
     private static volatile long lastReloadMs;
     private static volatile String activePipPkg;
     private static volatile PipConfig cachedConfig = PipConfig.defaults();
-    private static volatile int stockCornerRadiusPx = -1;
     private static boolean loggedG2Corner;
     private static final String EXTRA_SESSION = "colorpip.media.session";
     private static final PipPlaybackTimeline PLAYBACK = new PipPlaybackTimeline();
@@ -234,10 +233,17 @@ public final class SystemUiPipHook {
         try {
             menu.getDeclaredMethod("updateActionViews", int.class, Rect.class);
             menu.getDeclaredMethod("showMenu", int.class, Rect.class, boolean.class, boolean.class, boolean.class);
-            controller.getDeclaredMethod("resolveMenuActions");
             controller.getDeclaredField("mPipMenuView");
             return true;
         } catch (ReflectiveOperationException | LinkageError missing) {
+            return false;
+        }
+    }
+
+    private static boolean hasActionResolver(Class<?> controller) {
+        try {
+            return List.class.isAssignableFrom(controller.getDeclaredMethod("resolveMenuActions").getReturnType());
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
             return false;
         }
     }
@@ -702,12 +708,12 @@ public final class SystemUiPipHook {
                     PipConfig cfg = getConfig();
                     if (cfg.globalEnabled) {
                         int px = dpToPx(resolveContext(param.thisObject), cfg.cornerRadiusDp);
-                        setIntFieldSafe(param.thisObject, "mCornerRadius", px);
+                        CORNERS.set(param.thisObject, "mCornerRadius", px);
                     }
                 }
             });
             if (PIP2.equals(namespace)) {
-                XposedHelpers.findAndHookMethod(cls, "getCornerRadius", new XC_MethodHook() {
+                XposedBridge.hookAllMethods(cls, "getCornerRadius", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         activeSurfaceHelperRef = new WeakReference<>(param.thisObject);
@@ -719,18 +725,14 @@ public final class SystemUiPipHook {
                     }
                 });
 
-                XposedHelpers.findAndHookMethod(cls, "reloadResources", new XC_MethodHook() {
+                XposedBridge.hookAllMethods(cls, "reloadResources", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         activeSurfaceHelperRef = new WeakReference<>(param.thisObject);
-                        Object rawStock = getFieldValue(param.thisObject, "mCornerRadius");
-                        if (rawStock instanceof Integer && (Integer) rawStock > 0 && stockCornerRadiusPx < 0) {
-                            stockCornerRadiusPx = (Integer) rawStock;
-                        }
                         PipConfig cfg = reloadConfig(true);
                         if (cfg.globalEnabled) {
                             int px = dpToPx(resolveContext(param.thisObject), cfg.cornerRadiusDp);
-                            setIntFieldSafe(param.thisObject, "mCornerRadius", px);
+                            CORNERS.set(param.thisObject, "mCornerRadius", px);
                         }
                     }
                 });
@@ -958,13 +960,13 @@ public final class SystemUiPipHook {
                         if (inMotion.width() >= db.width() * 0.74f && mb != null) {
                             float centerLeft = (mb.left + mb.right) * 0.5f;
                             if (flingX != null) {
-                                setFloatFieldSafe(flingX, "min", centerLeft);
-                                setFloatFieldSafe(flingX, "max", centerLeft);
+                                MOTION.set(flingX, "min", centerLeft);
+                                MOTION.set(flingX, "max", centerLeft);
                             }
                         } else {
                             if (flingX != null && mb != null) {
-                                setFloatFieldSafe(flingX, "min", (float) mb.left);
-                                setFloatFieldSafe(flingX, "max", (float) mb.right);
+                                MOTION.set(flingX, "min", (float) mb.left);
+                                MOTION.set(flingX, "max", (float) mb.right);
                             }
                             float projFactor = (cfg.springPreset == PipConstants.SPRING_PRESET_SNAPPY)
                                     ? 0.11f : 0.14f;
@@ -976,8 +978,8 @@ public final class SystemUiPipHook {
                             param.args[0] = goLeft ? -speed : speed;
                         }
                     } else if (flingX != null && mb != null) {
-                        setFloatFieldSafe(flingX, "min", (float) mb.left);
-                        setFloatFieldSafe(flingX, "max", (float) mb.right);
+                        MOTION.set(flingX, "min", (float) mb.left);
+                        MOTION.set(flingX, "max", (float) mb.right);
                     }
                 }
             });
@@ -996,48 +998,35 @@ public final class SystemUiPipHook {
         float frictionX;
         float frictionY;
         if (!cfg.globalEnabled || cfg.springPreset == PipConstants.SPRING_PRESET_NATIVE) {
-            stiffness = 300f;
-            damping = 0.75f;
-            frictionX = 1.9f;
-            frictionY = 1.9f;
-        } else {
-            switch (cfg.springPreset) {
-                case PipConstants.SPRING_PRESET_SNAPPY:
-                    stiffness = 620f;
-                    damping = 0.96f;
-                    frictionX = 1.72f;
-                    frictionY = 1.50f;
-                    break;
-                case PipConstants.SPRING_PRESET_BOUNCY:
-                    stiffness = 290f;
-                    damping = 0.76f;
-                    frictionX = 1.22f;
-                    frictionY = 1.12f;
-                    break;
-                case PipConstants.SPRING_PRESET_IOS_SILKY:
-                default:
-                    stiffness = 385f;
-                    damping = 0.82f;
-                    frictionX = 1.32f;
-                    frictionY = 1.18f;
-                    break;
-            }
+            MOTION.restore();
+            return;
         }
-        try {
-            Object springCfg = getFieldValue(motionHelper, "mSpringConfig");
-            if (springCfg != null) {
-                setFloatFieldSafe(springCfg, "stiffness", stiffness);
-                setFloatFieldSafe(springCfg, "dampingRatio", damping);
-            }
-            Object flingX = getFieldValue(motionHelper, "mFlingConfigX");
-            if (flingX != null) {
-                setFloatFieldSafe(flingX, "friction", frictionX);
-            }
-            Object flingY = getFieldValue(motionHelper, "mFlingConfigY");
-            if (flingY != null) {
-                setFloatFieldSafe(flingY, "friction", frictionY);
-            }
-        } catch (Throwable ignored) {}
+        switch (cfg.springPreset) {
+            case PipConstants.SPRING_PRESET_SNAPPY:
+                stiffness = 620f;
+                damping = 0.96f;
+                frictionX = 1.72f;
+                frictionY = 1.50f;
+                break;
+            case PipConstants.SPRING_PRESET_BOUNCY:
+                stiffness = 290f;
+                damping = 0.76f;
+                frictionX = 1.22f;
+                frictionY = 1.12f;
+                break;
+            case PipConstants.SPRING_PRESET_IOS_SILKY:
+            default:
+                stiffness = 385f;
+                damping = 0.82f;
+                frictionX = 1.32f;
+                frictionY = 1.18f;
+                break;
+        }
+        Object spring = getFieldValue(motionHelper, "mSpringConfig");
+        MOTION.set(spring, "stiffness", stiffness);
+        MOTION.set(spring, "dampingRatio", damping);
+        MOTION.set(getFieldValue(motionHelper, "mFlingConfigX"), "friction", frictionX);
+        MOTION.set(getFieldValue(motionHelper, "mFlingConfigY"), "friction", frictionY);
     }
 
     private static void hookTouchHandler(ClassLoader cl, String namespace) {
@@ -1125,24 +1114,20 @@ public final class SystemUiPipHook {
                         }
                         return;
                     }
+                    if (!ConfigSignals.trusted(this)) return;
                     if (PipConstants.ACTION_DIAG_PING.equals(action)) {
+                        if (!isOrderedBroadcast()) return;
                         try {
-                            PipConfig cfg = reloadConfig(true);
                             Bundle reply = new Bundle();
                             reply.putBoolean("alive", true);
                             reply.putInt("version_code", PipConstants.MODULE_VERSION_CODE);
                             reply.putString("version_name", PipConstants.MODULE_VERSION_NAME);
-                            reply.putInt("pid", Process.myPid());
                             File pf = (prefs != null) ? prefs.getFile() : null;
                             reply.putBoolean("prefs_readable", pf != null && pf.canRead());
-                            reply.putBoolean("pip2_ready", PIP2.equals(activeShell));
                             reply.putBoolean("shell_supported", pip2Available || legacyAvailable);
                             reply.putString("shell_runtime", PIP2.equals(activeShell) ? "PiP2"
                                     : LEGACY_PIP.equals(activeShell) ? "PiP" : "");
                             reply.putBoolean("g2_ready", probeG2Support(sysUiClassLoader));
-                            reply.putBoolean("global_enabled", cfg.globalEnabled);
-                            reply.putString("active_pkg", activePipPkg != null ? activePipPkg : "");
-                            reply.putString("sysui_logs", DiagLogBuffer.dump());
                             setResult(Activity.RESULT_OK, "OK", reply);
                         } catch (Throwable t) {
                             XposedBridge.log(TAG + "ACTION_DIAG_PING error: " + t);
@@ -1165,16 +1150,9 @@ public final class SystemUiPipHook {
                     }
                 }
             };
-            IntentFilter filter = new IntentFilter(PipConstants.ACTION_CONFIG_CHANGED);
-            filter.addAction(PipConstants.ACTION_DIAG_PING);
+            ConfigSignals.register(appCtx, receiver, true);
             visualScreenReady = PipDisplay.isVisible(appCtx);
-            PipDisplay.watch(filter);
-            filter.addAction(Intent.ACTION_CONFIGURATION_CHANGED);
-            if (Build.VERSION.SDK_INT >= 33) {
-                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
-            } else {
-                appCtx.registerReceiver(receiver, filter);
-            }
+            PipDisplay.register(appCtx, receiver, true);
             XposedBridge.log(TAG + "Registered live config & diagnostics BroadcastReceiver");
         } catch (Throwable t) {
             CONFIG_RECEIVER_REGISTERED.set(false);
@@ -1206,17 +1184,29 @@ public final class SystemUiPipHook {
             Object ts = (th != null) ? getFieldValue(th, "mPipTransitionState") : null;
             Context ctx = resolveContext(th != null ? th : sh);
 
-            int cornerPx = cfg.globalEnabled
-                    ? dpToPx(ctx, cfg.cornerRadiusDp)
-                    : (stockCornerRadiusPx > 0 ? stockCornerRadiusPx : dpToPx(ctx, 16));
-            if (sh != null) {
-                setIntFieldSafe(sh, "mCornerRadius", cornerPx);
+            int cornerPx = dpToPx(ctx, cfg.cornerRadiusDp);
+            if (cfg.globalEnabled) {
+                CORNERS.set(sh, "mCornerRadius", cornerPx);
+            } else {
+                CORNERS.restore();
+                Object actual = getFieldValue(sh, "mCornerRadius");
+                cornerPx = actual instanceof Integer ? (Integer) actual : -1;
             }
-            if (mh != null) {
-                applySpringConfig(mh);
-            }
+            if (mh == null) mh = activeMotionHelperRef.get();
+            if (!cfg.globalEnabled || cfg.springPreset == PipConstants.SPRING_PRESET_NATIVE) MOTION.restore();
+            else if (mh != null) applySpringConfig(mh);
 
             boolean isInPip = ts != null && Boolean.TRUE.equals(callMethodZero(ts, "isInPip"));
+            if (!cfg.globalEnabled) {
+                if (glassMenu != null) concealMenuGlass(glassMenu, 0);
+                if (mc == null) mc = activeMenuControllerRef.get();
+                Object menu = getFieldValue(mc, "mPipMenuView");
+                if (menu instanceof View && ((View)menu).getTag(TAG_ORIG_STYLE) != null) {
+                    applyMenuStyleLayout(menu, cfg, 0, 0, true);
+                    callMethodZero(mc, "updateMenuActions");
+                }
+                if (bs != null && th != null) callMethodZero(th, "updateMovementBounds");
+            }
             if (!isInPip) {
                 return;
             }
@@ -1232,7 +1222,7 @@ public final class SystemUiPipHook {
                     || "diag_resync".equals(changedKey)
                     || "app_override".equals(changedKey);
 
-            if (affectsSize && bs != null && mh != null && th != null) {
+            if (cfg.globalEnabled && affectsSize && bs != null && mh != null && th != null) {
                 float ar = safeAspectRatio(callMethodZero(bs, "getAspectRatio"));
                 XposedHelpers.callMethod(bs, "updateMinMaxSize", ar);
                 callMethodZero(th, "updateMovementBounds");
@@ -1286,7 +1276,7 @@ public final class SystemUiPipHook {
             }
 
             Object leashObj = callMethodZero(ts, "getPinnedTaskLeash");
-            if (leashObj instanceof SurfaceControl) {
+            if (cornerPx >= 0 && leashObj instanceof SurfaceControl) {
                 SurfaceControl leash = (SurfaceControl) leashObj;
                 if (leash.isValid()) {
                     float effectiveR = cfg.globalEnabled ? clampCornerRadiusPx(cornerPx) : cornerPx;
@@ -1307,6 +1297,7 @@ public final class SystemUiPipHook {
                 }
             }
 
+            if (!cfg.globalEnabled) return;
             boolean affectsMenu = PipConstants.KEY_CUSTOM_MENU_SEEK.equals(changedKey)
                     || PipConstants.KEY_SEEK_STEP_SEC.equals(changedKey)
                     || PipConstants.KEY_MENU_STYLE.equals(changedKey)
@@ -1642,6 +1633,12 @@ public final class SystemUiPipHook {
             if (cls == null) {
                 return;
             }
+            XposedBridge.hookAllMethods(cls, "attach", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    activeShell = namespace;
+                    activeMenuControllerRef = new WeakReference<>(param.thisObject);
+                }
+            });
             XposedBridge.hookAllMethods(cls, "detach", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (activeMenuControllerRef.get() != param.thisObject) return;
@@ -1651,7 +1648,9 @@ public final class SystemUiPipHook {
                     activeMenuControllerRef = new WeakReference<>(null);
                 }
             });
-            XposedHelpers.findAndHookMethod(cls, "resolveMenuActions", new XC_MethodHook() {
+            boolean extraActions = hasActionResolver(cls);
+            XposedBridge.log(TAG + namespace + " menu=true, extraActions=" + extraActions);
+            if (extraActions) XposedHelpers.findAndHookMethod(cls, "resolveMenuActions", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     activeShell = namespace;
@@ -1801,6 +1800,19 @@ public final class SystemUiPipHook {
                                 applyMenuScrimCornerRadius(
                                         param.thisObject,
                                         dpToPx(((View) param.thisObject).getContext(), cfg.cornerRadiusDp));
+                                // OEMs may omit USER_PRESENT after a fast unlock.
+                                if (targetState > 0 && !visualScreenReady) {
+                                    visualScreenReady = PipDisplay.isVisible(((View) param.thisObject).getContext());
+                                }
+                                // A player can publish its session after entry. Let Shell match the pinned
+                                // task and current user again before it binds this menu's action listener.
+                                if (targetState > 0 && cfg.customMenuSeek && PIP2.equals(namespace)) {
+                                    Object controller = activeMenuControllerRef.get();
+                                    if (controller != null && getFieldValue(controller, "mPipMenuView") == param.thisObject
+                                            && extractMediaController(controller) == null) {
+                                        callMethodZero(getFieldValue(controller, "mMediaController"), "onActivityPinned");
+                                    }
+                                }
                                 Object curStateObj = getFieldValue(param.thisObject, "mMenuState");
                                 // When state changes, showMenu calls updateActionViews which handles forced layout below;
                                 // when state is unchanged, ensure layout matches current bounds right away.
@@ -3455,7 +3467,7 @@ public final class SystemUiPipHook {
                         PipConstants.MODULE_PACKAGE, Context.CONTEXT_IGNORE_SECURITY);
                 id = modCtx.getResources().getIdentifier(
                         resName, "drawable", PipConstants.MODULE_PACKAGE);
-                synchronized (MODULE_ICON_RES_CACHE) {
+                if (id != 0) synchronized (MODULE_ICON_RES_CACHE) {
                     MODULE_ICON_RES_CACHE.put(resName, id);
                 }
             } catch (Throwable ignored) {
@@ -3467,10 +3479,10 @@ public final class SystemUiPipHook {
 
     private static String iosSkipIconName(boolean forward, int stepSec) {
         String dir = forward ? "fwd" : "back";
-        if (stepSec == 5 || stepSec == 15 || stepSec == 30) {
+        if (stepSec == 5 || stepSec == 10 || stepSec == 15 || stepSec == 30) {
             return "ic_ios_" + dir + "_" + stepSec;
         }
-        return "ic_ios_" + dir + "_10";
+        return "ic_ios_" + dir;
     }
 
     private static List<RemoteAction> buildCustomMenuActions(
@@ -3557,60 +3569,62 @@ public final class SystemUiPipHook {
         return null;
     }
 
-    private static void setFieldValue(Object obj, String name, Object val) {
-        if (obj == null) {
-            return;
-        }
-        Class<?> c = obj.getClass();
-        while (c != null && c != Object.class) {
+    private static final Overrides MOTION = new Overrides();
+    private static final Overrides CORNERS = new Overrides();
+
+    // Shell may rebuild its configs or edit individual fields. Track identity, not mutable hash codes.
+    private static final class Overrides {
+        private final List<Change> changes = new ArrayList<>();
+
+        synchronized void set(Object target, String name, Number value) {
+            if (target == null) return;
             try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                f.set(obj, val);
-                return;
-            } catch (NoSuchFieldException e) {
-                c = c.getSuperclass();
-            } catch (Throwable ignored) {
-                return;
+                for (int i = changes.size() - 1; i >= 0; i--) {
+                    Change c = changes.get(i);
+                    if (c.target.get() == null) changes.remove(i);
+                    else if (c.target.get() == target && c.field.getName().equals(name)) {
+                        Object current = c.field.get(target);
+                        if (!c.applied.equals(current)) changes.remove(i);
+                        else {
+                            if (!value.equals(current)) c.field.set(target, value);
+                            c.applied = value;
+                            return;
+                        }
+                    }
+                }
+                Field field = target.getClass().getDeclaredField(name);
+                field.setAccessible(true);
+                Object original = field.get(target);
+                if (value.equals(original)) return;
+                field.set(target, value);
+                changes.add(new Change(target, field, original, value));
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                // Optional Shell field on this firmware.
             }
+        }
+
+        synchronized void restore() {
+            for (Change c : changes) {
+                Object target = c.target.get();
+                try {
+                    if (target != null && c.applied.equals(c.field.get(target))) c.field.set(target, c.original);
+                } catch (IllegalAccessException ignored) {}
+            }
+            changes.clear();
         }
     }
 
-    private static void setIntFieldSafe(Object obj, String name, int val) {
-        if (obj == null) {
-            return;
-        }
-        Class<?> c = obj.getClass();
-        while (c != null && c != Object.class) {
-            try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                f.setInt(obj, val);
-                return;
-            } catch (NoSuchFieldException e) {
-                c = c.getSuperclass();
-            } catch (Throwable ignored) {
-                return;
-            }
-        }
-    }
+    private static final class Change {
+        final WeakReference<Object> target;
+        final Field field;
+        final Object original;
+        Number applied;
 
-    private static void setFloatFieldSafe(Object obj, String name, float val) {
-        if (obj == null) {
-            return;
-        }
-        Class<?> c = obj.getClass();
-        while (c != null && c != Object.class) {
-            try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                f.setFloat(obj, val);
-                return;
-            } catch (NoSuchFieldException e) {
-                c = c.getSuperclass();
-            } catch (Throwable ignored) {
-                return;
-            }
+        Change(Object target, Field field, Object original, Number applied) {
+            this.target = new WeakReference<>(target);
+            this.field = field;
+            this.original = original;
+            this.applied = applied;
         }
     }
 

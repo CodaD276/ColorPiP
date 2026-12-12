@@ -7,11 +7,11 @@
 <p align="center">为 ColorOS 的系统小窗加入自由缩放、玻璃控件和更细的播放手势。</p>
 
 <p align="center">
-  <img src="docs/readme-badges.png" width="403" alt="ColorOS 16–17 · LSPosed API 93+ · 1.9.0 公测 · GPL-3.0-only" />
+  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.9.2 公测版 · GPL-3.0-only</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/CodaD276/ColorPiP/releases"><strong>下载 APK</strong></a> ·
+  <a href="https://github.com/CodaD276/ColorPiP/releases"><strong>下载已发布的 APK</strong></a> ·
   <a href="#兼容性">兼容性</a> ·
   <a href="#安装与使用">安装</a> ·
   <a href="#从源码编译">编译</a> ·
@@ -29,9 +29,9 @@
 
 ## 兼容性
 
-| 系统 | 1.9.0 公测状态 |
+| 系统 | 1.9.2 公测状态 |
 | --- | --- |
-| **ColorOS 17** | 已在一台 OPPO 手机上验证 PiP2、配置读取、内置沙盒和 B 站 SDR／HDR 小窗。 |
+| **ColorOS 17** | 已在一台 OPPO 手机上实测 PiP2、沙盒、Chrome、B 站 SDR 与杜比视界、YouTube HDR。未测量峰值亮度。 |
 | **ColorOS 16** | 已适配传统 PiP 与 PiP2 共用接口，待补真机验证。 |
 | **其他机型与固件** | 国际固件、折叠屏及更多机型待验证。 |
 
@@ -57,7 +57,7 @@
 python build.py
 ```
 
-开发 APK 输出到 `dist/ColorPiP-v1.9.0-dev.apk`。使用自己的发布密钥时，设置 `COLORPIP_KEYSTORE`、`COLORPIP_KEYSTORE_PASS` 和 `COLORPIP_KEY_ALIAS`，然后运行 `python build.py --release`。可用 `COLORPIP_KEY_PASS` 提供不同的密钥口令。
+开发 APK 输出到 `dist/ColorPiP-v1.9.2-dev.apk`。使用自己的发布密钥时，设置 `COLORPIP_KEYSTORE`、`COLORPIP_KEYSTORE_PASS` 和 `COLORPIP_KEY_ALIAS`，然后运行 `python build.py --release`。可用 `COLORPIP_KEY_PASS` 提供不同的密钥口令。
 
 ## 开源许可
 

@@ -2,6 +2,11 @@ package com.local.colorpip.xposed;
 
 import android.app.PictureInPictureParams;
 import android.content.ComponentName;
+import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import com.local.colorpip.core.ConfigSignals;
+import java.util.ArrayList;
 import android.content.pm.ActivityInfo;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -47,8 +52,28 @@ public final class SystemServerAspectHook {
     private static volatile PipConfig globalConfig = PipConfig.defaults();
     private static final Set<String> LOGGED_COMPONENTS =
             Collections.synchronizedSet(new HashSet<String>());
-    private static final WeakHashMap<ActivityInfo, Boolean> DYNAMIC_PIP_INFOS =
-            new WeakHashMap<>();
+    private static final WeakHashMap<Object, Grant> GRANTS = new WeakHashMap<>();
+    private static final ThreadLocal<Boolean> ASPECT_REQUEST = new ThreadLocal<>();
+
+    private static final class Grant {
+        final ActivityInfo info;
+        final int addedChanges;
+        final boolean addedFlag;
+        boolean addedTaskSwitch;
+
+        Grant(ActivityInfo info) {
+            this.info = info;
+            addedChanges = PIP_SAFE_CONFIG_CHANGES & ~info.configChanges;
+            addedFlag = (info.flags & FLAG_SUPPORTS_PICTURE_IN_PICTURE) == 0;
+        }
+
+        void restore(Object record) throws IllegalAccessException {
+            info.configChanges &= ~addedChanges;
+            if (addedFlag) info.flags &= ~FLAG_SUPPORTS_PICTURE_IN_PICTURE;
+            if (addedTaskSwitch && supportsEnterPipOnTaskSwitchField.getBoolean(record))
+                supportsEnterPipOnTaskSwitchField.setBoolean(record, false);
+        }
+    }
 
     private static volatile Method forTokenLockedMethod;
     private static volatile Field supportsEnterPipOnTaskSwitchField;
@@ -61,7 +86,7 @@ public final class SystemServerAspectHook {
             prefs = new XSharedPreferences(PipConstants.MODULE_PACKAGE, PipConstants.PREFS_NAME);
         } catch (Throwable ignored) {}
         reloadPrefs(true);
-        XposedBridge.log(TAG + "Installing system_server PiP hooks (prefsReadable=" + isPrefsReadable() + ")");
+        XposedBridge.log(TAG + "Installing system_server PiP hooks v" + PipConstants.MODULE_VERSION_NAME + " (prefsReadable=" + isPrefsReadable() + ")");
 
         Class<?> arCls = XposedHelpers.findClassIfExists("com.android.server.wm.ActivityRecord", cl);
         if (arCls != null) {
@@ -158,32 +183,22 @@ public final class SystemServerAspectHook {
                 XposedBridge.log(TAG + "ActivityClientController class not found");
                 return;
             }
-            XposedHelpers.findAndHookMethod(
-                    accCls,
-                    "enterPictureInPictureMode",
-                    IBinder.class,
-                    PictureInPictureParams.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            syncFromTokenArg(param.args, true);
-                        }
-                    });
-            XposedHelpers.findAndHookMethod(
-                    accCls,
-                    "setPictureInPictureParams",
-                    IBinder.class,
-                    PictureInPictureParams.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (isDiagProbeToken(param.args)) {
-                                param.setResult(null);
-                                return;
-                            }
-                            syncFromTokenArg(param.args, false);
-                        }
-                    });
+            XC_MethodHook request = new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    boolean entering = "enterPictureInPictureMode".equals(param.method.getName());
+                    if (!entering && isDiagProbeToken(param.args)) {
+                        param.setResult(null);
+                        return;
+                    }
+                    ASPECT_REQUEST.set(syncFromTokenArg(param.args, entering));
+                }
+
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    ASPECT_REQUEST.remove();
+                }
+            };
+            XposedBridge.hookAllMethods(accCls, "enterPictureInPictureMode", request);
+            XposedBridge.hookAllMethods(accCls, "setPictureInPictureParams", request);
             XposedBridge.log(TAG + "Hooked ActivityClientController PiP entrypoints");
         } catch (Throwable t) {
             XposedBridge.log(TAG + "hookActivityClientController error: " + t);
@@ -214,20 +229,18 @@ public final class SystemServerAspectHook {
         return false;
     }
 
-    private static void syncFromTokenArg(Object[] args, boolean allowForceTaskSwitch) {
-        if (args == null || args.length == 0 || !(args[0] instanceof IBinder)) {
-            return;
-        }
+    private static boolean syncFromTokenArg(Object[] args, boolean entering) {
         Method m = forTokenLockedMethod;
-        if (m == null) {
-            return;
-        }
+        if (args == null || args.length == 0 || !(args[0] instanceof IBinder) || m == null) return false;
         try {
             Object ar = m.invoke(null, (IBinder) args[0]);
-            if (ar != null) {
-                syncActivityRecordPipFlag(ar, allowForceTaskSwitch);
-            }
-        } catch (Throwable ignored) {}
+            if (ar == null) return false;
+            if (syncActivityRecordPipFlag(ar, entering)) return true;
+            ActivityInfo info = (ActivityInfo) XposedHelpers.getObjectField(ar, "info");
+            return info != null && (info.flags & FLAG_SUPPORTS_PICTURE_IN_PICTURE) != 0;
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return false;
+        }
     }
 
     /**
@@ -256,12 +269,14 @@ public final class SystemServerAspectHook {
             XposedHelpers.findAndHookMethod(arCls, "supportsPictureInPicture", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (Boolean.TRUE.equals(param.getResult()) || param.thisObject == null) {
-                        return;
+                    if (param.thisObject == null) return;
+                    boolean added;
+                    synchronized (GRANTS) {
+                        Grant grant = GRANTS.get(param.thisObject);
+                        added = grant != null && grant.addedFlag;
                     }
-                    if (syncActivityRecordPipFlag(param.thisObject, false)) {
-                        param.setResult(Boolean.TRUE);
-                    }
+                    if (syncActivityRecordPipFlag(param.thisObject, false)) param.setResult(Boolean.TRUE);
+                    else if (added) param.setResult(Boolean.FALSE);
                 }
             });
         } catch (Throwable t) {
@@ -296,43 +311,36 @@ public final class SystemServerAspectHook {
             }
 
             PipConfig gCfg = reloadPrefs(false);
-            boolean shouldEnable = gCfg.globalEnabled && isBridgeTargetActivity(pkg, clsName);
-            if (!shouldEnable) {
-                synchronized (DYNAMIC_PIP_INFOS) {
-                    if (DYNAMIC_PIP_INFOS.remove(info) != null) {
-                        info.flags &= ~FLAG_SUPPORTS_PICTURE_IN_PICTURE;
+            boolean eligible = gCfg.globalEnabled && isBridgeTargetActivity(pkg, clsName);
+            if (eligible) {
+                Object atms = XposedHelpers.getObjectField(ar, "mAtmService");
+                eligible = atms != null && Boolean.TRUE.equals(XposedHelpers.getObjectField(atms, "mSupportsPictureInPicture"))
+                        && Boolean.TRUE.equals(XposedHelpers.callMethod(ar, "isActivityTypeStandardOrUndefined"));
+            }
+            synchronized (GRANTS) {
+                Grant grant = GRANTS.get(ar);
+                if (grant != null && (!eligible || grant.info != info)) {
+                    grant.restore(ar);
+                    GRANTS.remove(ar);
+                    grant = null;
+                }
+                if (!eligible) return false;
+                if (grant == null) {
+                    grant = new Grant(info);
+                    GRANTS.put(ar, grant);
+                    info.configChanges |= grant.addedChanges;
+                    if (grant.addedFlag) {
+                        info.flags |= FLAG_SUPPORTS_PICTURE_IN_PICTURE;
+                        if (LOGGED_COMPONENTS.add(shortName)) XposedBridge.log(TAG + "Enabled PiP for " + shortName);
                     }
                 }
-                return false;
-            }
-
-            Object atms = XposedHelpers.getObjectField(ar, "mAtmService");
-            if (atms == null || !Boolean.TRUE.equals(
-                    XposedHelpers.getObjectField(atms, "mSupportsPictureInPicture"))) {
-                return false;
-            }
-            Object standardObj = XposedHelpers.callMethod(ar, "isActivityTypeStandardOrUndefined");
-            if (!(standardObj instanceof Boolean) || !((Boolean) standardObj)) {
-                return false;
-            }
-
-            info.configChanges |= PIP_SAFE_CONFIG_CHANGES;
-            if ((info.flags & FLAG_SUPPORTS_PICTURE_IN_PICTURE) == 0) {
-                info.flags |= FLAG_SUPPORTS_PICTURE_IN_PICTURE;
-                synchronized (DYNAMIC_PIP_INFOS) {
-                    DYNAMIC_PIP_INFOS.put(info, Boolean.TRUE);
-                }
-                if (LOGGED_COMPONENTS.add(shortName)) {
-                    XposedBridge.log(TAG + "Enabled native PiP flag for " + shortName);
-                }
-            }
-
-            if (allowForceTaskSwitch && supportsEnterPipOnTaskSwitchField != null) {
-                try {
+                if (allowForceTaskSwitch && supportsEnterPipOnTaskSwitchField != null
+                        && !supportsEnterPipOnTaskSwitchField.getBoolean(ar)) {
                     supportsEnterPipOnTaskSwitchField.setBoolean(ar, true);
-                } catch (Throwable ignored) {}
+                    grant.addedTaskSwitch = true;
+                }
+                return true;
             }
-            return true;
         } catch (Throwable t) {
             if (!loggedSyncError) {
                 loggedSyncError = true;
@@ -346,55 +354,11 @@ public final class SystemServerAspectHook {
         if (pkg == null || clsName == null) {
             return false;
         }
-        boolean hasOverride = false;
-        boolean fallbackPip = PipConstants.defaultFallbackPip(pkg);
-        if (isPrefsReadable()) {
-            PipConfig pkgCfg = PipConfig.resolve(prefs, pkg);
-            hasOverride = pkgCfg.hasAppOverride;
-            fallbackPip = pkgCfg.fallbackNativePip;
+        boolean fallback = PipConstants.defaultFallbackPip(pkg);
+        if (prefs != null && prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false)) {
+            fallback = prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_FALLBACK_PIP), fallback);
         }
-        if (hasOverride && !fallbackPip) {
-            return false;
-        }
-        String simple = clsName;
-        int dot = simple.lastIndexOf('.');
-        if (dot >= 0) {
-            simple = simple.substring(dot + 1);
-        }
-        boolean isUtility = simple.contains("Setting")
-                || simple.contains("Dialog")
-                || simple.contains("Permission")
-                || simple.contains("Login")
-                || simple.contains("Auth")
-                || simple.contains("Splash")
-                || simple.contains("About")
-                || simple.contains("Preference");
-        if (isUtility) {
-            return false;
-        }
-        boolean isBiliExplicit = "UnitedBizDetailsActivity".equals(simple)
-                || "BangumiDetailActivityV3".equals(simple)
-                || "BiliVideoDetailActivity".equals(simple)
-                || "AuthorSpaceHeaderPlayerActivity".equals(simple)
-                || "VideoDetailsActivity".equals(simple)
-                || "PlayerActivity".equals(simple);
-        boolean isBiliDynamic = !simple.contains("Main")
-                && !simple.contains("Search")
-                && !simple.contains("Web")
-                && !simple.contains("Share")
-                && (simple.contains("Detail")
-                || simple.contains("Player")
-                || simple.contains("Video")
-                || simple.contains("Bangumi")
-                || simple.contains("Live")
-                || simple.contains("Room")
-                || simple.contains("Story"));
-        boolean isBiliActivity = isBiliExplicit || isBiliDynamic;
-        if (PipConstants.isBiliFamilyPackage(pkg)
-                || ((clsName.startsWith("com.bilibili.") || clsName.startsWith("tv.danmaku.bili.")) && isBiliActivity)) {
-            return isBiliActivity;
-        }
-        return fallbackPip;
+        return fallback && PipConstants.isPlayerActivityName(clsName.substring(clsName.lastIndexOf('.') + 1));
     }
 
     private static void hookAspectRatioValidation(ClassLoader cl) {
@@ -404,9 +368,27 @@ public final class SystemServerAspectHook {
             if (atms == null) {
                 return;
             }
+            XposedBridge.hookAllMethods(atms, "systemReady", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    Context context = (Context) XposedHelpers.getObjectField(param.thisObject, "mContext");
+                    Object lock = XposedHelpers.getObjectField(param.thisObject, "mGlobalLock");
+                    ConfigSignals.register(context, new BroadcastReceiver() {
+                        @Override public void onReceive(Context ctx, Intent intent) {
+                            if (!ConfigSignals.trusted(this)) return;
+                            reloadPrefs(true);
+                            synchronized (lock) {
+                                ArrayList<Object> records;
+                                synchronized (GRANTS) { records = new ArrayList<>(GRANTS.keySet()); }
+                                for (Object record : records) syncActivityRecordPipFlag(record, false);
+                            }
+                        }
+                    }, false);
+                }
+            });
             XposedBridge.hookAllMethods(atms, "isValidPictureInPictureAspectRatio", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!Boolean.TRUE.equals(ASPECT_REQUEST.get())) return;
                     PipConfig gCfg = reloadPrefs(false);
                     if (!gCfg.globalEnabled || !gCfg.unlockAspectRatio) {
                         return;

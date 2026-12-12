@@ -97,9 +97,25 @@ def resolve_build_tools(sdk: Path) -> Path:
 
 
 def read_version_name() -> str:
-    text = (MAIN_DIR / "AndroidManifest.xml").read_text(encoding="utf-8")
-    m = re.search(r'android:versionName="([^"]+)"', text)
-    return m.group(1) if m else "dev"
+    manifest = (MAIN_DIR / "AndroidManifest.xml").read_text(encoding="utf-8")
+    version = re.search(r'android:versionName="([^"]+)"', manifest).group(1)
+    code = re.search(r'android:versionCode="(\d+)"', manifest).group(1)
+    constants = (MAIN_DIR / "java/com/local/colorpip/core/PipConstants.java").read_text(encoding="utf-8")
+    if f'MODULE_VERSION_NAME = "{version}";' not in constants or f'MODULE_VERSION_CODE = {code};' not in constants:
+        _fail("Manifest and runtime diagnostics versions differ.")
+    for name in ("README.md", "README.zh-CN.md"):
+        if f"dist/ColorPiP-v{version}-dev.apk" not in (PROJECT_DIR / name).read_text(encoding="utf-8"):
+            _fail(f"Update the development APK path in {name}.")
+    return version
+
+
+def verify_icons(resources):
+    expected = (PROJECT_DIR / "stable-resource-ids.txt").read_text(encoding="utf-8")
+    linked = {name: value for value, name in re.findall(r"resource (0x\w+) drawable/(\w+)", resources)}
+    pins = re.findall(r"drawable/(\w+) = (0x\w+)", expected)
+    if not pins or any(linked.get(name) != value for name, value in pins):
+        _fail("A pinned RemoteAction drawable is missing or has a different resource ID.")
+    print(f"Verified: {len(pins)} stable drawable IDs.")
 
 
 def run_cmd(cmd, env=None, quiet=False):
@@ -205,6 +221,8 @@ def main():
         "--auto-add-overlay",
         "-o", unsigned_unaligned,
     ], env)
+
+    verify_icons(run_cmd([aapt2, "dump", "resources", unsigned_unaligned], env, quiet=True))
 
     # 3. Java sources.
     classes_dir = BUILD_DIR / "classes"

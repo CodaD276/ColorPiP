@@ -66,6 +66,9 @@ final class LauncherPipMotion {
             @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                 ActivityInfo info = (ActivityInfo)component.get(p.thisObject);
                 if (info == null || !PipConstants.isBiliFamilyPackage(info.packageName)) return;
+                prefs.reload();
+                PipConfig cfg = PipConfig.resolve(prefs, info.packageName);
+                if (!cfg.globalEnabled || !cfg.fallbackNativePip) return;
                 Context ctx = (Context)builderContext.get(p.thisObject);
                 ctx.sendBroadcast(new android.content.Intent(PipConstants.ACTION_PIP_ENTRY_COMMITTED)
                         .setPackage(info.packageName).addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)

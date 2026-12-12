@@ -201,7 +201,11 @@ public final class NativePipBridgeHook {
     private static volatile boolean playbackCompletedInPip;
     private static volatile long playbackGeneration;
     private static volatile long lastPlaybackError = -1;
-    private static final java.util.Map<TextView, float[]> PIP_SUBTITLE_TEXT = new WeakHashMap<>();
+    private static final class SubtitleStyle {
+        float size, appliedSize = -1;
+        int width, ems, appliedWidth = -1;
+    }
+    private static final WeakHashMap<TextView, SubtitleStyle> PIP_SUBTITLE_TEXT = new WeakHashMap<>();
     private static volatile WeakReference<Activity> activePlayerActivityRef = new WeakReference<>(null);
     private static volatile WeakReference<Activity> intraAppLaunchingActRef = new WeakReference<>(null);
     private static volatile boolean userDanmakuVisibleBeforePip = true;
@@ -400,9 +404,8 @@ public final class NativePipBridgeHook {
             return;
         }
         reloadConfig();
-        if (!config.globalEnabled) {
-            return;
-        }
+        boolean bili = PipConstants.isBiliFamilyPackage(targetPkg);
+        if (!bili && !config.fallbackNativePip) return;
 
         ClassLoader cl = lpparam.classLoader;
         boolean hasIjk = XposedHelpers.findClassIfExists(
@@ -412,9 +415,8 @@ public final class NativePipBridgeHook {
         boolean hasChronos = XposedHelpers.findClassIfExists(
                 "com.bilibili.cron.ChronosEngine", cl) != null;
 
-        if (!config.fallbackNativePip && !hasIjk && !hasChronos) {
-            return; // Zero overhead for apps already using native Android PiP
-        }
+        if (!config.fallbackNativePip && !hasIjk && !hasChronos) return;
+        bridgeInstalled = true;
 
         hookFrameworkConflictGuards();
         hookOverlayMiniPlayer();
@@ -427,11 +429,11 @@ public final class NativePipBridgeHook {
                 catch (NoSuchMethodError ignored) {}
             }
         }
-        if (hasChronos) {
+        if (hasChronos && bili) {
             if (PipConstants.BILI_PACKAGE.equals(targetPkg)) ChronosSubtitleLayout.install(cl);
-        hookChronosDanmaku(cl);
+            hookChronosDanmaku(cl);
         }
-        XposedBridge.log(TAG + "Installed native PiP bridge for " + targetPkg
+        XposedBridge.log(TAG + "Installed native PiP bridge v" + PipConstants.MODULE_VERSION_NAME + " for " + targetPkg
                 + " (fallbackNativePip=" + config.fallbackNativePip
                 + ", ijk=" + hasIjk + ", chronos=" + hasChronos + ")");
     }
@@ -446,6 +448,57 @@ public final class NativePipBridgeHook {
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    private static boolean bridgeInstalled;
+    private static final WeakHashMap<Activity, Boolean> originalAutoEnter = new WeakHashMap<>();
+    private static final WeakHashMap<Activity, Boolean> appliedAutoEnter = new WeakHashMap<>();
+    private static final ThreadLocal<Boolean> submittingParams = new ThreadLocal<>();
+
+    static boolean bridgeEnabled() {
+        return bridgeInstalled && config.globalEnabled && config.fallbackNativePip;
+    }
+
+    static void onConfigChanged(PipConfig updated) {
+        if (!bridgeInstalled) return;
+        Activity act = activePlayerActivityRef.get();
+        boolean wasEnabled = bridgeEnabled();
+        if (!updated.globalEnabled || !updated.fallbackNativePip) {
+            MAIN_HANDLER.removeCallbacks(DELAYED_AUTO_PIP_SYNC);
+            watchListenMode(null);
+            if (inBridgePip) {
+                syncGlassSession(act, false);
+                exitBridgePipState(act, false, false);
+            } else if (entryVideo != null || entryChrome.get() != null) {
+                restoreEntryChrome();
+            }
+            lastPipAttemptMs = 0;
+            wasPlayingBeforePip = false;
+            synchronized (GHOST_RESUMED_ACTIVITIES) {
+                GHOST_RESUMED_ACTIVITIES.clear();
+                hasGhostResumed = false;
+            }
+            for (Activity owner : new ArrayList<>(appliedAutoEnter.keySet())) {
+                if (owner == null || owner.isDestroyed()) continue;
+                try {
+                    owner.setPictureInPictureParams(new PictureInPictureParams.Builder()
+                            .setAutoEnterEnabled(Boolean.TRUE.equals(originalAutoEnter.get(owner))).build());
+                } catch (IllegalStateException | IllegalArgumentException unavailable) {
+                    XposedBridge.log(TAG + "Auto-enter restore unavailable: " + unavailable);
+                }
+            }
+            appliedAutoEnter.clear();
+        }
+        config = updated;
+        if (!bridgeEnabled() || act == null || act.isDestroyed()) return;
+        if (inBridgePip && act.isInPictureInPictureMode()) {
+            syncGlassSession(act, true);
+            if (config.frameRateSynergy) AppPipHook.applyExternalVideoSurfaceVote(
+                    activeIjkSurfaceRef.get(), getIjkFps(), true, "IjkMediaPlayer");
+        } else if (!wasEnabled) {
+            watchListenMode(act);
+            syncAutoPipParams(act, isPlaybackActive(act));
+        }
     }
 
     private static void syncGlassSession(Activity act, boolean entered) {
@@ -467,26 +520,19 @@ public final class NativePipBridgeHook {
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
-                    if (!PipConstants.ACTION_CONFIG_CHANGED.equals(intent.getAction())) {
-                        // Reconnect the optics listener only for a PiP the system still owns.
-                        // Releasing the renderer restores the decoder surface and leaves audio alone.
-                        Activity act = activePlayerActivityRef.get();
-                        syncGlassSession(act, inBridgePip && act != null && act.isInPictureInPictureMode());
-                        if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && inBridgePip && entryVideo != null
-                                && act != null && act.isInPictureInPictureMode() && !awaitingEntryResize()) {
-                            // The entry buffer belongs to the previous full-screen layout. Retire it while
-                            // hidden so the recreated Surface and the player's viewport use the PiP size.
-                            SurfaceView view = entryVideo;
-                            Object renderContext = entryRenderContext;
-                            releaseVideoBuffer();
-                            invalidatePipLayoutCache();
-                            if (renderContext != null) restoreNativeDecoderViewport(view, renderContext);
-                        }
-                        return;
-                    }
-                    reloadConfig();
-                    if (inBridgePip) {
-                        syncGlassSession(activePlayerActivityRef.get(), true);
+                    // Reconnect the optics listener only for a PiP the system still owns.
+                    // Releasing the renderer restores the decoder surface and leaves audio alone.
+                    Activity act = activePlayerActivityRef.get();
+                    syncGlassSession(act, inBridgePip && act != null && act.isInPictureInPictureMode());
+                    if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && inBridgePip && entryVideo != null
+                            && act != null && act.isInPictureInPictureMode() && !awaitingEntryResize()) {
+                        // The entry buffer belongs to the previous full-screen layout. Retire it while
+                        // hidden so the recreated Surface and the player's viewport use the PiP size.
+                        SurfaceView view = entryVideo;
+                        Object renderContext = entryRenderContext;
+                        releaseVideoBuffer();
+                        invalidatePipLayoutCache();
+                        if (renderContext != null) restoreNativeDecoderViewport(view, renderContext);
                     }
                 }
             };
@@ -494,7 +540,7 @@ public final class NativePipBridgeHook {
                 appCtx.registerReceiver(new BroadcastReceiver() {
                     @Override public void onReceive(Context context, Intent event) {
                         Activity act = activePlayerActivityRef.get();
-                        if (act == null || inBridgePip || act.isInPictureInPictureMode()
+                        if (!bridgeEnabled() || act == null || inBridgePip || act.isInPictureInPictureMode()
                                 || SystemClock.uptimeMillis() - event.getLongExtra("time", 0L) > 800
                                 || !act.getComponentName().getClassName().equals(event.getStringExtra("activity"))) return;
                         prepareVideoEntry(act);
@@ -502,32 +548,10 @@ public final class NativePipBridgeHook {
                 }, new IntentFilter(PipConstants.ACTION_PIP_ENTRY_COMMITTED),
                         "android.permission.STATUS_BAR", MAIN_HANDLER, Context.RECEIVER_EXPORTED);
             }
-            IntentFilter filter = new IntentFilter(PipConstants.ACTION_CONFIG_CHANGED);
-            PipDisplay.watch(filter);
-            if (Build.VERSION.SDK_INT >= 33) {
-                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
-            } else {
-                appCtx.registerReceiver(receiver, filter);
-            }
+            PipDisplay.register(appCtx, receiver, false);
         } catch (Throwable t) {
             CONFIG_RECEIVER_REGISTERED.set(false);
         }
-    }
-
-    private static boolean isUtilityActivityName(String simpleName) {
-        return simpleName.contains("Setting")
-                || simpleName.contains("Dialog")
-                || simpleName.contains("Permission")
-                || simpleName.contains("Login")
-                || simpleName.contains("Auth")
-                || simpleName.contains("Splash")
-                || simpleName.contains("About")
-                || simpleName.contains("Preference")
-                || simpleName.contains("Main")
-                || simpleName.contains("Search")
-                || simpleName.contains("Web")
-                || simpleName.contains("Share")
-                || simpleName.contains("Vertex");
     }
 
     private static WeakReference<Activity> listenHost = new WeakReference<>(null);
@@ -585,26 +609,9 @@ public final class NativePipBridgeHook {
             return true;
         }
         String name = act.getClass().getSimpleName();
-        if ("UnitedBizDetailsActivity".equals(name)
-                || "BangumiDetailActivityV3".equals(name)
-                || "BiliVideoDetailActivity".equals(name)
-                || "AuthorSpaceHeaderPlayerActivity".equals(name)
-                || "VideoDetailsActivity".equals(name)
-                || "PlayerActivity".equals(name)) {
-            return true;
-        }
-        if (isUtilityActivityName(name)) {
-            return false;
-        }
-        if (name.contains("Detail")
-                || name.contains("Player")
-                || name.contains("Video")
-                || name.contains("Bangumi")
-                || name.contains("Live")
-                || name.contains("Room")
-                || name.contains("Story")) {
-            return true;
-        }
+        if (PipConstants.isUtilityActivity(name)) return false;
+        if (PipConstants.isBiliFamilyPackage(targetPkg) && PipConstants.isPlayerActivityName(name)) return true;
+        if (!config.fallbackNativePip) return false;
         View content = act.findViewById(android.R.id.content);
         return findLargestVideoView(content) != null && isPlaybackActive(act);
     }
@@ -660,6 +667,7 @@ public final class NativePipBridgeHook {
     }
 
     private static boolean isPipActiveOrEntering(Activity pipAct) {
+        if (!bridgeEnabled()) return false;
         if (inBridgePip || (pipAct != null && pipAct.isInPictureInPictureMode())) {
             return true;
         }
@@ -1420,6 +1428,18 @@ public final class NativePipBridgeHook {
     // -------------------------------------------------------------------------
 
     private static void hookFrameworkConflictGuards() {
+        // A later player submission takes ownership back from the bridge.
+        XposedBridge.hookAllMethods(Activity.class, "setPictureInPictureParams", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (Boolean.TRUE.equals(submittingParams.get()) || p.getThrowable() != null
+                        || !(p.args[0] instanceof PictureInPictureParams)) return;
+                Activity act = (Activity)p.thisObject;
+                appliedAutoEnter.remove(act);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    originalAutoEnter.put(act, ((PictureInPictureParams)p.args[0]).isAutoEnterEnabled());
+                }
+            }
+        });
         // Boundary 1: Settings.canDrawOverlays(Context)
         try {
             XposedHelpers.findAndHookMethod(
@@ -1557,7 +1577,7 @@ public final class NativePipBridgeHook {
         XC_MethodHook abandonFocusGuard = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!userPausedInPip && shouldSuppressAutoPause()) {
+                if (config.audioFocusGuard && !userPausedInPip && shouldSuppressAutoPause()) {
                     param.setResult(AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
                     if (!loggedAudioFocusAbandonSuppress) {
                         loggedAudioFocusAbandonSuppress = true;
@@ -1867,7 +1887,7 @@ public final class NativePipBridgeHook {
     }
 
     private static void markIntraAppLaunch(Object caller, Intent intent) {
-        if (inBridgePip || !isIntraAppIntent(intent)) {
+        if (!bridgeEnabled() || inBridgePip || !isIntraAppIntent(intent)) {
             return;
         }
         Activity playerAct = (caller instanceof Activity && isPlayerActivity((Activity) caller))
@@ -1886,7 +1906,7 @@ public final class NativePipBridgeHook {
     }
 
     private static boolean isGhostResumed(Activity act) {
-        if (!hasGhostResumed || act == null) {
+        if (!bridgeEnabled() || !hasGhostResumed || act == null) {
             return false;
         }
         synchronized (GHOST_RESUMED_ACTIVITIES) {
@@ -2227,7 +2247,7 @@ public final class NativePipBridgeHook {
 
     private static void watchStorySheet(android.app.Dialog dialog) {
         Activity act = activePlayerActivityRef.get();
-        if (act == null || !isPlayerActivity(act)
+        if (!bridgeEnabled() || act == null || !isPlayerActivity(act)
                 || dialog.getWindow() == null) return;
         View decor = dialog.getWindow().getDecorView();
         Context owner = dialog.getContext();
@@ -2326,6 +2346,7 @@ public final class NativePipBridgeHook {
                             if (inBridgePip && activePlayerActivityRef.get() == act && act.isInPictureInPictureMode()) {
                                 reassertPipIsolation(act);
                                 syncPipAspectRatioWhileInPip(act);
+                                syncGlassSession(act, true);
                             }
                         });
                     }
@@ -2394,6 +2415,10 @@ public final class NativePipBridgeHook {
                     ensureConfigReceiver(act.getApplicationContext());
                     reloadConfig();
                     if (isPlayerActivity(act)) {
+                        if (!bridgeEnabled()) {
+                            activePlayerActivityRef = new WeakReference<>(act);
+                            return;
+                        }
                         watchListenMode(act);
                         if (!act.isInPictureInPictureMode()) {
                             Activity prevAct = activePlayerActivityRef.get();
@@ -2460,7 +2485,7 @@ public final class NativePipBridgeHook {
                     }
                     if (hasFocus && entryVideo == null && !inBridgePip && !act.isInPictureInPictureMode()
                             && activePlayerActivityRef.get() == act) restoreEntryChrome();
-                    if (hasFocus && !isGhostResumed(act) && isPlayerActivity(act) && !act.isInPictureInPictureMode()) {
+                    if (bridgeEnabled() && hasFocus && !isGhostResumed(act) && isPlayerActivity(act) && !act.isInPictureInPictureMode()) {
                         watchListenMode(act);
                         updateListenMode();
                         activePlayerActivityRef = new WeakReference<>(act);
@@ -2513,7 +2538,8 @@ public final class NativePipBridgeHook {
                     return;
                 }
                 boolean entered = (Boolean) param.args[0];
-                if (entered == inBridgePip) {
+                reloadConfig();
+                if ((entered && !bridgeEnabled()) || entered == inBridgePip) {
                     return;
                 }
                 if (entered) {
@@ -2528,7 +2554,6 @@ public final class NativePipBridgeHook {
                         concealStorySheet(sheet);
                     }
                 }
-                reloadConfig();
                 syncGlassSession(act, entered);
                 if (entered) {
                     loggedAutoPauseGuard = false;
@@ -2980,7 +3005,7 @@ public final class NativePipBridgeHook {
     }
 
     private static void syncPipAspectRatioWhileInPip(Activity act) {
-        if (Build.VERSION.SDK_INT < 26 || act == null || act.isFinishing()
+        if (!bridgeEnabled() || act == null || act.isFinishing()
                 || act.isDestroyed() || !act.isInPictureInPictureMode()) {
             return;
         }
@@ -2992,7 +3017,7 @@ public final class NativePipBridgeHook {
             if (Build.VERSION.SDK_INT >= 31) {
                 builder.setSeamlessResizeEnabled(true);
             }
-            act.setPictureInPictureParams(builder.build());
+            submitPipParams(act, builder.build());
             rememberSubmittedAspect(act, rational);
             invalidatePipLayoutCache();
             if (lastLoggedPipRatio == null || !lastLoggedPipRatio.equals(rational)) {
@@ -3007,7 +3032,17 @@ public final class NativePipBridgeHook {
         submittedAspect = ratio;
     }
 
+    private static void submitPipParams(Activity act, PictureInPictureParams params) {
+        submittingParams.set(true);
+        try {
+            act.setPictureInPictureParams(params);
+        } finally {
+            submittingParams.remove();
+        }
+    }
+
     private static void syncAutoPipParamsDeferred(final boolean playing) {
+        if (!bridgeEnabled()) return;
         MAIN_HANDLER.removeCallbacks(DELAYED_AUTO_PIP_SYNC);
         MAIN_HANDLER.post(new Runnable() {
             @Override
@@ -3028,8 +3063,8 @@ public final class NativePipBridgeHook {
                 || act.isDestroyed() || act.isInPictureInPictureMode()) {
             return;
         }
-        PipConfig cfg = config;
-        boolean autoEnter = playing && cfg.globalEnabled && cfg.fallbackNativePip && hasPlayingVideo(act);
+        if (!bridgeEnabled()) return;
+        boolean autoEnter = playing && hasPlayingVideo(act);
         try {
             Rational rational = buildAspectRational();
             PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
@@ -3039,7 +3074,9 @@ public final class NativePipBridgeHook {
             if (autoEnter) {
                 setVisibleVideoHint(act, builder, rational);
             }
-            act.setPictureInPictureParams(builder.build());
+            submitPipParams(act, builder.build());
+            if (autoEnter == Boolean.TRUE.equals(originalAutoEnter.get(act))) appliedAutoEnter.remove(act);
+            else appliedAutoEnter.put(act, autoEnter);
             rememberSubmittedAspect(act, rational);
         } catch (Throwable t) {
             if (!loggedAutoPipError) {
@@ -3641,15 +3678,19 @@ public final class NativePipBridgeHook {
         if (PipConstants.BILI_PACKAGE.equals(targetPkg) && overlay instanceof TextView
                 && isSubtitleRenderViewName(overlay) && lastAppliedViewportW > 0 && lastAppliedViewportH > 0) {
             TextView subtitle = (TextView) overlay;
-            if (!PIP_SUBTITLE_TEXT.containsKey(subtitle)) {
-                PIP_SUBTITLE_TEXT.put(subtitle, new float[]{subtitle.getTextSize(), subtitle.getMaxWidth(), subtitle.getMaxEms()});
+            SubtitleStyle style = PIP_SUBTITLE_TEXT.computeIfAbsent(subtitle, key -> new SubtitleStyle());
+            if (subtitle.getTextSize() != style.appliedSize) style.size = subtitle.getTextSize();
+            if (style.appliedWidth < 0 || subtitle.getMaxWidth() != style.appliedWidth) {
+                style.width = subtitle.getMaxWidth();
+                style.ems = subtitle.getMaxEms();
             }
             float px = scaledOverlaySp(overlay, true) * overlay.getResources().getDisplayMetrics().density;
             int maxWidth = Math.max(1, lastAppliedViewportW - 2 * safeX);
             if (Math.abs(px - subtitle.getTextSize()) >= .35f) {
                 subtitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, px);
+                style.appliedSize = subtitle.getTextSize();
             }
-            if (subtitle.getMaxWidth() != maxWidth) subtitle.setMaxWidth(maxWidth);
+            if (subtitle.getMaxWidth() != maxWidth) subtitle.setMaxWidth(style.appliedWidth = maxWidth);
         }
         if (config.edgeGuard && isSubtitleRenderViewName(overlay)
                 && overlay.getWidth() > 0 && overlay.getHeight() > 0) {
@@ -4341,12 +4382,14 @@ public final class NativePipBridgeHook {
         releaseChronosCanvas();
         MAIN_HANDLER.removeCallbacks(APPLY_CHRONOS_RESIZE);
         deliveredChronosVideoSize = null;
-        for (java.util.Map.Entry<TextView, float[]> entry : PIP_SUBTITLE_TEXT.entrySet()) {
-            TextView text = entry.getKey();
-            text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, entry.getValue()[0]);
-            if (entry.getValue()[2] >= 0) text.setMaxEms((int) entry.getValue()[2]);
-            else text.setMaxWidth((int) entry.getValue()[1]);
-        }
+        PIP_SUBTITLE_TEXT.forEach((text, style) -> {
+            if (text.getTextSize() == style.appliedSize && style.size != style.appliedSize)
+                text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, style.size);
+            if (style.appliedWidth >= 0 && style.appliedWidth == text.getMaxWidth()) {
+                if (style.ems >= 0) text.setMaxEms(style.ems);
+                else text.setMaxWidth(style.width);
+            }
+        });
         PIP_SUBTITLE_TEXT.clear();
         detachPipContentLayoutListener();
         invalidatePipLayoutCache();
@@ -4357,7 +4400,7 @@ public final class NativePipBridgeHook {
         lastLoggedPipRatio = null;
         for (int i = SAVED_SIBLING_VIS.size() - 1; i >= 0; i--) {
             SavedVisibility sv = SAVED_SIBLING_VIS.get(i);
-            if (sv.view != null) {
+            if (sv.view != null && sv.view.getVisibility() == View.GONE) {
                 try {
                     sv.view.setVisibility(sv.visibility);
                 } catch (Throwable ignored) {}

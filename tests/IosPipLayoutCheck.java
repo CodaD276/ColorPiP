@@ -3,6 +3,20 @@ import com.local.colorpip.ui.IosPipLayoutMetrics;
 public final class IosPipLayoutCheck {
     public static void main(String[] args) {
         int checked = 0;
+        for (int dir : new int[]{1, -1}) {
+            IosPipLayoutMetrics previous = null;
+            for (int i = 0; i <= 1060; i++) {
+                int width = dir > 0 ? 140 + i : 1200 - i;
+                int height = Math.round(width * 16f/9);
+                previous = IosPipLayoutMetrics.compute(width, height, 3.5f, 26, 3, 0, true, previous);
+                int diameter = previous.cornerBtnSizePx;
+                if (diameter <= 2 * previous.cornerIconPadPx
+                        || 2 * (previous.cornerMarginPx + diameter) > width)
+                    throw new AssertionError("Corner controls overlap at " + width);
+                if (width == 224 && (height != 398 || diameter != 91))
+                    throw new AssertionError("Reduced diameter before using available margin");
+            }
+        }
         for (float density : new float[]{1f, 2.5f, 3.5f}) {
             for (float aspect : new float[]{0.75f, 1f, 16f / 9f, 2.4f}) {
                 for (int width = 320; width <= 1320; width++) {

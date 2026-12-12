@@ -13,8 +13,8 @@ public final class PipConstants {
     public static final String BILI_PACKAGE = "tv.danmaku.bili";
     public static final String ACTION_PIP_ENTRY_COMMITTED = MODULE_PACKAGE + ".PIP_ENTRY_COMMITTED";
     public static final String PREFS_NAME = "colorpip_prefs";
-    public static final int MODULE_VERSION_CODE = 104;
-    public static final String MODULE_VERSION_NAME = "1.9.1";
+    public static final int MODULE_VERSION_CODE = 105;
+    public static final String MODULE_VERSION_NAME = "1.9.2";
 
     public static final String KEY_APPEARANCE = "appearance_mode";
     public static final String KEY_MENU_APPEARANCE = "menu_appearance_mode";
@@ -73,6 +73,8 @@ public final class PipConstants {
     // Global defaults
     public static final boolean DEFAULT_GLOBAL_ENABLED = true;
     public static final int DEFAULT_CORNER_RADIUS_DP = 26;
+    public static final int MIN_DEFAULT_WIDTH = 45;
+    public static final int MAX_DEFAULT_WIDTH = 92;
     public static final int DEFAULT_WIDTH_PCT = 58;
     public static final int DEFAULT_MIN_WIDTH_PCT = 58;
     public static final int DEFAULT_MAX_WIDTH_PCT = 92;
@@ -120,6 +122,7 @@ public final class PipConstants {
     public static final String ACTION_PIP_SEEK_FWD = "com.local.colorpip.action.PIP_SEEK_FWD";
 
     // Live configuration change & diagnostics handshake broadcasts
+    public static final String CONFIG_PERMISSION = MODULE_PACKAGE + ".permission.CONTROL";
     public static final String ACTION_CONFIG_CHANGED = "com.local.colorpip.action.CONFIG_CHANGED";
     public static final String EXTRA_CHANGED_KEY = "changed_key";
     public static final String ACTION_DIAG_PING = "com.local.colorpip.action.DIAG_PING";
@@ -130,13 +133,23 @@ public final class PipConstants {
     }
 
     public static boolean isBiliFamilyPackage(String pkg) {
-        if (pkg == null || pkg.isEmpty()) {
-            return false;
-        }
         return BILI_PACKAGE.equals(pkg)
                 || "com.bilibili.app.in".equals(pkg)
-                || "tv.danmaku.bilibilihd".equals(pkg)
-                || (!pkg.startsWith("com.android.") && !pkg.startsWith("android") && pkg.contains("bili"));
+                || "tv.danmaku.bilibilihd".equals(pkg);
+    }
+
+    public static boolean isUtilityActivity(String name) {
+        return name.contains("Setting") || name.contains("Dialog") || name.contains("Permission")
+                || name.contains("Login") || name.contains("Auth") || name.contains("Splash")
+                || name.contains("About") || name.contains("Preference") || name.contains("Main")
+                || name.contains("Search") || name.contains("Web") || name.contains("Share")
+                || name.contains("Vertex");
+    }
+
+    public static boolean isPlayerActivityName(String name) {
+        return !isUtilityActivity(name) && (name.contains("Detail") || name.contains("Player")
+                || name.contains("Video") || name.contains("Bangumi") || name.contains("Live")
+                || name.contains("Room") || name.contains("Story"));
     }
 
     public static boolean defaultFallbackPip(String pkg) {
