@@ -1,16 +1,13 @@
 package com.local.colorpip.ui;
 
-import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.graphics.Insets;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
@@ -20,7 +17,6 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -30,7 +26,6 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
-import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
@@ -45,7 +40,6 @@ import android.widget.Toast;
 import com.local.colorpip.R;
 import com.local.colorpip.core.ModuleStatus;
 import com.local.colorpip.core.PipConfig;
-import com.local.colorpip.core.PipSizing;
 import com.local.colorpip.core.PipGlassProfile;
 import com.local.colorpip.core.PipConstants;
 import com.local.colorpip.core.ConfigSignals;
@@ -54,7 +48,9 @@ import com.local.colorpip.core.PrefsStore;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.nio.charset.StandardCharsets;
 import java.text.Collator;
 import java.text.SimpleDateFormat;
@@ -66,13 +62,14 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import android.util.LruCache;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends AppearanceActivity {
+    private String[] appearanceLabels;
+    private String[] menuLabels;
 
     private enum FilterMode {
         CUSTOM,
@@ -83,17 +80,9 @@ public class MainActivity extends AppearanceActivity {
     private static final int REQ_BACKUP_EXPORT = 3001;
     private static final int REQ_BACKUP_IMPORT = 3002;
 
-    private static final String[] SPRING_LABELS = {"iOS 丝滑", "干脆", "柔和弹", "原生"};
-    private static final String[] MENU_STYLE_LABELS = {"经典排版", "仿 iOS"};
-    private static final String[] IOS_RENDER_LABELS = {"偏重视觉", "偏重性能"};
-    private static final String[] APPEARANCE_LABELS = {"跟随系统", "浅色", "深色"};
-    private static final String[] DOUBLE_TAP_LABELS = {"极值二段", "暂停/续播", "系统原生"};
     private static final int[] MENU_TIMEOUT_VALUES = {1500, 2500, 3500, 5000};
-    private static final String[] MENU_TIMEOUT_LABELS = {"1.5 秒", "2.5 秒", "3.5 秒", "5 秒"};
 
     private static final Set<String> KNOWN_MEDIA_PACKAGES = new HashSet<>(Arrays.asList(
-            "tv.danmaku.bili",
-            "com.bilibili.app.in",
             "com.mb.android",
             "com.google.android.youtube",
             "com.android.chrome",
@@ -106,7 +95,8 @@ public class MainActivity extends AppearanceActivity {
 
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final Map<String, Drawable> iconCache = new ConcurrentHashMap<>();
+    private final LruCache<String, Drawable> iconCache = new LruCache<>(72);
+    private AppConfigSheetDialog appSheet;
 
     private ThemePalette palette;
     private PackageManager pm;
@@ -116,20 +106,21 @@ public class MainActivity extends AppearanceActivity {
 
     private FilterMode currentFilter = FilterMode.PIP_APPS;
     private String searchQuery = "";
-    private boolean isLoading = true;
+    private CompletableFuture<Void> inventory;
+    private final Map<String,String> profileNames = new HashMap<>();
+    private boolean isLoading() { return inventory == null || !inventory.isDone(); }
 
-    private FrameLayout navBarContainer;
-    private View navBarBgView;
-    private TextView compactTitleView;
-    private View navHairlineView;
+    StudioChrome studio;
+    private PipEditor editor;
+    private android.widget.ScrollView settings;
+    private IosSegmentedControl filter;
+    private int savedListIndex, savedListTop;
 
-    private View statusDotView;
-    private TextView statusValueView;
     private TextView diagBadgeView;
-    private LinearLayout anomalyBannerCard;
-    private TextView anomalyBannerTextView;
-    private TextView overrideCountValueView;
-    private TextView statusFooterView;
+    private TextView statusDetail;
+    private OrbitView statusOrbit;
+    private LinearLayout statusCard;
+    private TextView menuStyleValue;
     private TextView appsHeaderView;
     private EditText searchInputView;
     private ImageView searchClearView;
@@ -137,33 +128,76 @@ public class MainActivity extends AppearanceActivity {
 
     private ListView listView;
     private AppListAdapter listAdapter;
-    private int statusBarTopInset;
+
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        appearanceLabels = getResources().getStringArray(R.array.appearance_labels);
+        menuLabels = getResources().getStringArray(R.array.menu_style_labels);
         palette = ThemePalette.of(this);
         pm = getPackageManager();
 
         buildContentView();
+        if (savedInstanceState != null) {
+            editor.restore(savedInstanceState);
+            Bundle sheet = savedInstanceState.getBundle("appSheet");
+            if (sheet != null) openAppConfigSheet(new AppEntry(sheet.getString("pkg"),
+                    sheet.getString("label"), false, false, false), sheet);
+            currentFilter = FilterMode.values()[savedInstanceState.getInt("filter", 1)];
+            filter.setSelectedIndex(currentFilter.ordinal(), false);
+            searchInputView.setText(savedInstanceState.getString("query", ""));
+            savedListIndex = savedInstanceState.getInt("index");
+            savedListTop = savedInstanceState.getInt("top");
+            int y = savedInstanceState.getInt("settings");
+            settings.post(() -> settings.scrollTo(0, y));
+        }
+        studio.show(savedInstanceState == null ? 0 : savedInstanceState.getInt("page"));
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
+        }
         configureEdgeToEdge();
-        refreshStatusSection();
-        loadAppsAsync();
+        IntentFilter changes = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+        changes.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        changes.addDataScheme("package");
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(packageChanges, changes, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(packageChanges, changes);
+        if (studio.current() == 1) loadAppsAsync();
+        else loadProfileNames();
+    }
+
+    // Only the explicit profiles need a label in the home scope picker.
+    private void loadProfileNames() {
+        List<String> profiles = prefsStore.getOverriddenPackages();
+        if (profiles.isEmpty()) return;
+        packageReader.execute(() -> {
+            Map<String,String> labels = new HashMap<>();
+            for (String pkg : profiles) {
+                if (Thread.currentThread().isInterrupted()) return;
+                try { labels.put(pkg, pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString()); }
+                catch (PackageManager.NameNotFoundException removed) { /* Keep the stored package ID. */ }
+            }
+            mainHandler.post(() -> profileNames.putAll(labels));
+        });
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         refreshStatusSection();
-        if (listAdapter != null && !isLoading) {
-            applyFilterAndSort();
-        }
+        if (studio.current() == 1) applyFilterAndSort();
     }
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
+        ++pingGeneration;
+        mainHandler.removeCallbacksAndMessages(null);
+        if (appSheet != null) appSheet.close();
+        unregisterReceiver(packageChanges);
+        packageReader.shutdownNow();
         executor.shutdownNow();
+        super.onDestroy();
     }
 
     @Override
@@ -176,17 +210,17 @@ public class MainActivity extends AppearanceActivity {
         if (requestCode == REQ_BACKUP_EXPORT) {
             String json = prefsStore.exportToJsonString();
             if (json == null) {
-                Toast.makeText(this, "导出配置失败", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, getString(R.string.export_error), Toast.LENGTH_SHORT).show();
                 return;
             }
             try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                 if (os != null) {
                     os.write(json.getBytes(StandardCharsets.UTF_8));
                     os.flush();
-                    Toast.makeText(this, "已导出配置备份", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, getString(R.string.backup_saved), Toast.LENGTH_SHORT).show();
                 }
             } catch (Throwable t) {
-                Toast.makeText(this, "导出失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, getString(R.string.export_failure) + t.getMessage(), Toast.LENGTH_SHORT).show();
             }
         } else if (requestCode == REQ_BACKUP_IMPORT) {
             try (InputStream is = getContentResolver().openInputStream(uri)) {
@@ -199,31 +233,29 @@ public class MainActivity extends AppearanceActivity {
                 while ((n = is.read(buf)) != -1) {
                     baos.write(buf, 0, n);
                     if (baos.size() > 512 * 1024) {
-                        Toast.makeText(this, "配置文件过大", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, getString(R.string.file_too_large), Toast.LENGTH_SHORT).show();
                         return;
                     }
                 }
                 String raw = new String(baos.toByteArray(), StandardCharsets.UTF_8);
-                PrefsStore.ImportResult result = prefsStore.importBackup(raw);
-                switch (result) {
-                    case SAVED:
-                    case SYNC_FAILED:
-                        Toast.makeText(this, result == PrefsStore.ImportResult.SAVED
-                                ? "已从备份恢复全部配置" : "配置已保存，跨进程同步失败，请在诊断中心重新同步",
-                                Toast.LENGTH_LONG).show();
-                        recreate();
-                        break;
-                    case WRITE_FAILED:
-                        Toast.makeText(this, "保存失败，已保留原配置", Toast.LENGTH_LONG).show();
-                        break;
-                    case RESTORE_FAILED:
-                        Toast.makeText(this, "存储写入失败，请检查可用空间并核对原配置", Toast.LENGTH_LONG).show();
-                        break;
-                    default:
-                        Toast.makeText(this, "备份格式、版本或设置值无效，原配置未更改", Toast.LENGTH_LONG).show();
+                PrefsStore.ImportPreview preview = prefsStore.previewImport(raw);
+                if (preview == null) {
+                    reportSave(PrefsStore.ImportResult.INVALID);
+                    return;
                 }
+                String summary = preview.complete ? getString(R.string.replace_notice) : getString(R.string.merge_notice);
+                StudioSheet sheet = new StudioSheet(this, palette, preview.complete ? getString(R.string.replace_backup) : getString(R.string.merge_backup))
+                        .note(summary + getString(R.string.file_summary, preview.supplied, preview.changed, preview.removed));
+                sheet.submit(preview.complete ? getString(R.string.replace) : getString(R.string.merge), true, () -> {
+                    PrefsStore.ImportResult result = prefsStore.restore(preview);
+                    if (!reportSave(result)) return false;
+                    if (result == PrefsStore.ImportResult.SAVED) notifySaved();
+                    recreate();
+                    return true;
+                });
+                sheet.secondary(getString(R.string.cancel), () -> {}).show();
             } catch (Throwable t) {
-                Toast.makeText(this, "导入失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, getString(R.string.import_failure) + t.getMessage(), Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -247,24 +279,20 @@ public class MainActivity extends AppearanceActivity {
     }
 
     private void buildContentView() {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(palette.systemGroupedBackground);
-
         listView = new ListView(this);
         listView.setId(android.R.id.list);
         listView.setDivider(null);
         listView.setDividerHeight(0);
         listView.setClipToPadding(false);
         listView.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);
-        listView.setBackgroundColor(palette.systemGroupedBackground);
-        listView.addHeaderView(buildListHeader(), null, false);
+        listView.setPadding(0, 0, 0, palette.dp(16));
 
         listAdapter = new AppListAdapter();
         listView.setAdapter(listAdapter);
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                if (isLoading) {
+                if (isLoading()) {
                     return;
                 }
                 int dataPos = position - listView.getHeaderViewsCount();
@@ -272,655 +300,398 @@ public class MainActivity extends AppearanceActivity {
                     return;
                 }
                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                openAppConfigSheet(filteredApps.get(dataPos));
+                showAppActions(filteredApps.get(dataPos));
             }
         });
 
-        buildCompactNavBar();
-
-        listView.setOnScrollListener(new AbsListView.OnScrollListener() {
-            @Override
-            public void onScrollStateChanged(AbsListView view, int scrollState) {}
-
-            @Override
-            public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
-                updateStickyNavBar();
-            }
-        });
-
-        root.addView(listView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        root.addView(navBarContainer, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, palette.dp(44)));
-
-        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-            @Override
-            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                int top;
-                int bottom;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
-                    top = sys.top;
-                    bottom = sys.bottom;
-                } else {
-                    top = insets.getSystemWindowInsetTop();
-                    bottom = insets.getSystemWindowInsetBottom();
-                }
-                statusBarTopInset = top;
-                int barHeight = palette.dp(44);
-                ViewGroup.LayoutParams nlp = navBarContainer.getLayoutParams();
-                if (nlp != null && nlp.height != top + barHeight) {
-                    nlp.height = top + barHeight;
-                    navBarContainer.setLayoutParams(nlp);
-                }
-                listView.setPadding(0, top + barHeight, 0, bottom + palette.dp(24));
-                return insets;
-            }
-        });
-
-        setContentView(root);
+        LinearLayout applications = new LinearLayout(this);
+        applications.setOrientation(LinearLayout.VERTICAL);
+        applications.addView(buildSearchAndTabs());
+        appsHeaderView = SettingRows.sectionHeader(this, palette, getString(R.string.section_apps), 6);
+        applications.addView(appsHeaderView);
+        applications.addView(listView, new LinearLayout.LayoutParams(-1, 0, 1));
+        settings = new android.widget.ScrollView(this);
+        settings.setClipToPadding(false);
+        settings.setPadding(0, 0, 0, palette.dp(20));
+        settings.addView(buildSettings());
+        editor = new PipEditor(this, palette);
+        studio = new StudioChrome(this, palette, editor, applications, settings);
+        setContentView(studio);
     }
 
-    private void buildCompactNavBar() {
-        navBarContainer = new FrameLayout(this);
-        navBarBgView = new View(this);
-        navBarBgView.setBackgroundColor(palette.navBarTranslucent);
-        navBarBgView.setAlpha(0f);
-        navBarContainer.addView(navBarBgView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        FrameLayout inner = new FrameLayout(this);
-        compactTitleView = new TextView(this);
-        compactTitleView.setText(R.string.app_name);
-        compactTitleView.setTextColor(palette.label);
-        compactTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_HEADLINE);
-        compactTitleView.setTypeface(palette.fontSemibold);
-        compactTitleView.setAlpha(0f);
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.gravity = Gravity.CENTER;
-        inner.addView(compactTitleView, tlp);
-
-        navHairlineView = new View(this);
-        navHairlineView.setBackgroundColor(palette.separator);
-        navHairlineView.setAlpha(0f);
-        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, palette.hairlinePx());
-        hlp.gravity = Gravity.BOTTOM;
-        inner.addView(navHairlineView, hlp);
-
-        navBarContainer.addView(inner, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, palette.dp(44), Gravity.BOTTOM));
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("page", studio.current());
+        out.putInt("filter", currentFilter.ordinal());
+        out.putString("query", searchQuery);
+        out.putInt("index", listView.getFirstVisiblePosition());
+        if (listView.getChildCount() > 0) out.putInt("top", listView.getChildAt(0).getTop());
+        out.putInt("settings", settings.getScrollY());
+        editor.saveState(out);
+        if (appSheet != null) appSheet.saveState(out);
     }
 
-    private void updateStickyNavBar() {
-        if (navBarBgView == null || compactTitleView == null || navHairlineView == null) {
-            return;
+    @Override protected void onPause() {
+        if (editor.trying) editor.setTrial(false);
+        super.onPause();
+    }
+
+    @Override public void onBackPressed() { goBack(); }
+
+    private void goBack() {
+        if (studio.current() != 0) switchPage(0);
+        else if (!editor.back()) editor.leave(this::finish);
+    }
+
+    void layoutChanged() {
+        refreshStatusSection();
+        applyFilterAndSort();
+    }
+
+    void switchPage(int target) {
+        if (target == studio.current()) return;
+        Runnable navigate = () -> {
+            if (studio.current() == 0) {
+                editor.setTrial(false);
+                editor.setExpanded(false);
+            }
+            if (studio.current() == 1) {
+                searchInputView.clearFocus();
+                getWindow().getInsetsController().hide(WindowInsets.Type.ime());
+            }
+            if (target == 2) menuStyleValue.setText(menuLabels[prefsStore.getGlobalConfig().menuStyle]);
+            if (target == 0) editor.reload();
+            if (target == 1) {
+                loadAppsAsync();
+                applyFilterAndSort();
+            }
+            studio.show(target);
+            if (target != 1) refreshStatusSection();
+        };
+        if (studio.current() == 0) editor.leave(navigate);
+        else navigate.run();
+    }
+
+    void editorApps(java.util.function.Consumer<List<AppEntry>> ready) {
+        loadAppsAsync();
+        inventory.thenRun(() -> ready.accept(new ArrayList<>(allApps)));
+    }
+
+    void showProfileHelp() {
+        new StudioSheet(this, palette, getString(R.string.rc6_app_info))
+                .note(getString(R.string.rc6_profile_note))
+                .note(getString(R.string.rc6_compat_note)).show();
+    }
+
+    void showMotion() {
+        boolean loop = FacetDrawable.isLoop(this);
+        new StudioSheet(this, palette, getString(R.string.rc6_motion))
+                .option(getString(R.string.rc6_loop), R.drawable.ic_cp_restore, getString(R.string.rc6_loop_note), loop,
+                        () -> FacetDrawable.setMode(this, true))
+                .option(getString(R.string.rc6_tap), R.drawable.ic_cp_play, getString(R.string.rc6_tap_note), !loop,
+                        () -> FacetDrawable.setMode(this, false))
+                .note(getString(R.string.rc6_motion_detail)).show();
+    }
+
+    String appName(String pkg) {
+        if (isLoading()) return profileNames.getOrDefault(pkg, pkg);
+        for (AppEntry app : allApps) if (pkg.equals(app.packageName)) return app.label;
+        return pkg;
+    }
+
+    private void showAppActions(AppEntry app) {
+        boolean custom = prefsStore.hasAppOverride(app.packageName);
+        boolean layout = prefsStore.getConfigForPackage(app.packageName).hasLayoutOverride;
+        StudioSheet sheet = new StudioSheet(this, palette, app.label);
+        sheet.option(getString(R.string.edit_layout), R.drawable.ic_cp_window, layout ? getString(R.string.uses_layout) : getString(R.string.follows_global), false, () -> {
+            editor.open(app.packageName, app.label);
+            switchPage(0);
+        });
+        sheet.option(getString(R.string.app_features), R.drawable.ic_cp_tool, getString(R.string.app_features_note), false,
+                () -> openAppConfigSheet(app));
+        if (app.support != null) {
+            sheet.option(getString(R.string.bili_version_link), R.drawable.ic_cp_info, app.support.displayVersion(this),
+                    false, () -> SupportSheet.show(this, palette, app.support));
         }
-        int threshold = palette.dp(44);
-        int scrollY = 0;
-        if (listView.getChildCount() > 0 && listView.getFirstVisiblePosition() == 0) {
-            scrollY = Math.max(0, -listView.getChildAt(0).getTop() + listView.getPaddingTop());
-        } else if (listView.getFirstVisiblePosition() > 0) {
-            scrollY = threshold * 2;
-        }
-        float alpha = Math.max(0f, Math.min(1f, (scrollY - palette.dp(10)) / (float) threshold));
-        navBarBgView.setAlpha(alpha);
-        compactTitleView.setAlpha(alpha);
-        navHairlineView.setAlpha(alpha);
+        if (custom || prefsStore.hasSavedProfile(app.packageName)) sheet.danger(custom ? getString(R.string.reset_app) : getString(R.string.clear_disabled), () -> restoreApp(app.packageName, app.label, this::notifySaved));
+        sheet.show();
     }
 
-    private View buildListHeader() {
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
+    void restoreApp(String pkg, String label, Runnable after) {
+        new StudioSheet(this, palette, getString(R.string.reset_app_confirm))
+                .note(getString(R.string.reset_app_message, label))
+                .danger(getString(R.string.reset_app), () -> {
+                    PrefsStore.ImportResult result = prefsStore.clearAppOverride(pkg);
+                    if (!reportSave(result)) return;
+                    if (result == PrefsStore.ImportResult.SAVED || studio.current() == 0) after.run();
+                    layoutChanged();
+                }).secondary(getString(R.string.cancel), () -> {}).show();
+    }
 
-        TextView largeTitle = new TextView(this);
-        largeTitle.setText(R.string.app_name);
-        largeTitle.setTextColor(palette.label);
-        largeTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_LARGE_TITLE);
-        largeTitle.setTypeface(palette.fontBold);
-        largeTitle.setPadding(palette.dp(16), palette.dp(4), palette.dp(16), palette.dp(10));
-        header.addView(largeTitle);
+    private LinearLayout group(LinearLayout parent, boolean inSheet) {
+        LinearLayout card = SettingRows.makeCard(this, palette,
+                inSheet ? palette.sheetCellBackground : palette.secondarySystemGroupedBackground);
+        if (!inSheet) FrostFrame.surface(card, palette.unit(5));
+        ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin =
+                parent.getChildCount() == 0 || parent.getChildAt(parent.getChildCount()-1) instanceof TextView
+                        ? palette.dp(3) : palette.dp(14);
+        parent.addView(card);
+        return card;
+    }
 
-        // Highlighted anomaly banner (shown only when SystemUI needs restart or hook is inactive)
-        anomalyBannerCard = SettingRows.makeCard(this, palette, palette.tagOrangeBg);
-        anomalyBannerCard.setVisibility(View.GONE);
-        LinearLayout.LayoutParams abLp = (LinearLayout.LayoutParams) anomalyBannerCard.getLayoutParams();
-        abLp.bottomMargin = palette.dp(8);
-        anomalyBannerCard.setLayoutParams(abLp);
-        anomalyBannerTextView = new TextView(this);
-        anomalyBannerTextView.setTextColor(palette.systemOrange);
-        anomalyBannerTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_FOOTNOTE);
-        anomalyBannerTextView.setTypeface(palette.fontSemibold);
-        anomalyBannerTextView.setLineSpacing(palette.dpF(1.5f), 1.0f);
-        anomalyBannerTextView.setPadding(palette.dp(14), palette.dp(10), palette.dp(14), palette.dp(10));
-        anomalyBannerCard.addView(anomalyBannerTextView);
-        anomalyBannerCard.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                startActivity(new Intent(MainActivity.this, DiagnosticsActivity.class));
-            }
+    private void divide(LinearLayout card) {
+        card.addView(SettingRows.insetSeparator(this, palette));
+    }
+
+    private TextView settingRow(LinearLayout card, String title, int resource, String summary, Runnable action) {
+        if (card.getChildCount() != 0) divide(card);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(palette.dp(52));
+        int inset = palette.unit(4);
+        row.setPadding(inset, palette.dp(11), inset, palette.dp(11));
+        row.setBackground(UiDrawables.filledButtonBackground(0, palette.rowHighlight, 0));
+        row.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            action.run();
         });
-        header.addView(anomalyBannerCard);
+        TextView label = StudioChrome.label(this, palette, title, palette.type(3.8f), palette.label);
+        label.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        label.setSingleLine(false);
+        label.setCompoundDrawablePadding(palette.unit(2.7f));
+        label.setCompoundDrawables(StudioChrome.icon(this, palette, resource, 18, palette.systemBlue), null, null, null);
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView value = StudioChrome.label(this, palette, summary, palette.type(3.25f), palette.secondaryLabel);
+        value.setCompoundDrawables(null, null, StudioChrome.icon(this, palette, R.drawable.ic_cp_right, 13, palette.tertiaryLabel), null);
+        value.setCompoundDrawablePadding(palette.unit(1.6f));
+        value.setMaxWidth(Math.max(palette.dp(96),palette.unit(35)));
+        value.setSingleLine(false);
+        value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        row.addView(value);
+        card.addView(row);
+        return value;
+    }
 
-        // Status & Sandbox section
-        header.addView(SettingRows.sectionHeader(this, palette, getString(R.string.section_status), 4));
-        LinearLayout statusCard = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
-        addStatusRow(statusCard);
-        statusCard.addView(SettingRows.insetSeparator(this, palette));
-        addDiagnosticsRow(statusCard);
-        statusCard.addView(SettingRows.insetSeparator(this, palette));
-        addOverrideCountRow(statusCard);
-        statusCard.addView(SettingRows.insetSeparator(this, palette));
-        addSandboxRow(statusCard);
-        header.addView(statusCard);
+    private void addStatusCard(LinearLayout parent) {
+        statusCard = new LinearLayout(this);
+        statusCard.setGravity(Gravity.CENTER_VERTICAL);
+        statusCard.setPadding(palette.dp(16), palette.dp(14), palette.dp(16), palette.dp(14));
+        statusCard.setOnClickListener(v -> startActivity(new Intent(this, DiagnosticsActivity.class)));
+        statusCard.setBackground(StudioChrome.glass(palette,palette.dp(23),false));
+        FrostFrame.surface(statusCard,palette.dp(23));
+        statusOrbit = new OrbitView(this);
+        statusCard.addView(statusOrbit,new LinearLayout.LayoutParams(palette.dp(40),palette.dp(40)));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setPadding(palette.dp(14),0,palette.dp(6),0);
+        diagBadgeView = StudioChrome.label(this,palette,getString(R.string.checking),17,palette.label);
+        diagBadgeView.setTypeface(palette.fontSheet);
+        diagBadgeView.setGravity(Gravity.START);
+        diagBadgeView.setSingleLine(false);
+        labels.addView(diagBadgeView);
+        statusDetail = StudioChrome.label(this,palette,"",12,palette.secondaryLabel);
+        statusDetail.setGravity(Gravity.START);
+        statusDetail.setSingleLine(false);
+        statusDetail.setPadding(0,palette.dp(4),0,0);
+        labels.addView(statusDetail);
+        statusCard.addView(labels,new LinearLayout.LayoutParams(0,-2,1f));
+        ImageView more = new ImageView(this);
+        more.setImageDrawable(StudioChrome.icon(this,palette,R.drawable.ic_cp_right,16,palette.secondaryLabel));
+        statusCard.addView(more,new LinearLayout.LayoutParams(palette.dp(16),palette.dp(16)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,-2);
+        lp.setMargins(palette.unit(4.4f),palette.dp(4),palette.unit(4.4f),0);
+        parent.addView(statusCard,lp);
+    }
 
-        statusFooterView = SettingRows.sectionFooter(this, palette, getString(R.string.status_footer_inactive));
-        header.addView(statusFooterView);
-
-        header.addView(SettingRows.sectionHeader(this, palette, "外观", 8));
-        LinearLayout appearanceCard = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
-        SettingRows.addSegmentedRow(appearanceCard, palette, "设置界面外观",
-                APPEARANCE_LABELS, appearance(), mode -> {
-                    if (mode != appearance()) {
-                        prefsStore.putInt(PipConstants.KEY_APPEARANCE, mode);
-                        recreate();
-                    }
-                });
-        header.addView(appearanceCard);
-
-        // Global Card 1: Window & Sizing
-        DisplayMetrics dm = getResources().getDisplayMetrics();
+    private View buildSettings() {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
         PipConfig g = prefsStore.getGlobalConfig();
-        header.addView(SettingRows.sectionHeader(this, palette, "窗口与尺寸", 8));
-        LinearLayout winCard = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
+        addStatusCard(body);
+        LinearLayout status = group(body, false);
+        SettingRows.addSwitchRow(status, palette, getString(R.string.enable_pip), null, g.globalEnabled, value -> {
+            writeSetting(prefsStore.putBoolean(PipConstants.KEY_GLOBAL_ENABLED, value));
+            refreshStatusSection();
+        });
+        settingRow(status, getString(R.string.diagnose), R.drawable.ic_cp_diag, "",
+                () -> startActivity(new Intent(this, DiagnosticsActivity.class)));
+        settingRow(status, getString(R.string.source_controls), R.drawable.ic_rc6_layers, "",
+                () -> DiagnosticsActivity.openControls(this));
+        settingRow(status, getString(R.string.feedback_preview), R.drawable.ic_rc6_shield, "",
+                () -> DiagnosticsActivity.openFeedback(this));
 
-        SettingRows.addSwitchRow(
-                winCard,
-                palette,
-                "启用画中画增强",
-                "总开关：关闭后完全交还系统原生画中画处理",
-                g.globalEnabled,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        prefsStore.putBoolean(PipConstants.KEY_GLOBAL_ENABLED, value);
-                        notifySaved();
-                    }
-                });
-        winCard.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSliderRow(winCard, palette, "连续圆角半径", 0, 36, g.cornerRadiusDp,
-                PipConstants.DEFAULT_CORNER_RADIUS_DP,
-                new SettingRows.ValueFormatter() {
-                    @Override
-                    public String format(int value) {
-                        return value + " dp · " + palette.dp(value) + "px";
-                    }
-                },
-                new SettingRows.IntValueCallback() {
-                    @Override
-                    public void onValueChanged(int value) {
-                        prefsStore.putInt(PipConstants.KEY_CORNER_RADIUS_DP, value);
-                    }
-                });
-        winCard.addView(SettingRows.insetSeparator(this, palette));
-        FrameLayout sizePreview = new FrameLayout(this);
-        winCard.addView(sizePreview, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, palette.dp(86)));
-        View previewWindow = new View(this);
-        previewWindow.setBackground(UiDrawables.roundRect(palette.separator, palette.dpF(8f), 0, 0));
-        sizePreview.addView(previewWindow);
-        sizePreview.setContentDescription("16:9 浮窗大小预览");
+        body.addView(SettingRows.sectionHeader(this,palette,getString(R.string.rc6_preferences),18));
+        LinearLayout options = group(body, false);
+        settingRow(options, getString(R.string.appearance), R.drawable.ic_cp_sun, appearanceLabels[appearance()], this::showAppearance);
+        settingRow(options, getString(R.string.language_entry), R.drawable.ic_cp_language,
+                AppLanguage.description(this, AppLanguage.choice(this)), () -> AppLanguage.show(this, palette));
+        settingRow(options, getString(R.string.window_margins), R.drawable.ic_cp_window, "", this::showWindowSettings);
+        menuStyleValue = settingRow(options, getString(R.string.menu_gestures), R.drawable.ic_cp_move,
+                menuLabels[g.menuStyle], this::showMenuSettings);
+        settingRow(options, getString(R.string.playback_captions), R.drawable.ic_cp_play, "", this::showPlaybackSettings);
 
-        final String warning = "继续缩小可能使弹幕和字幕难以阅读，部分控件可能显示不全或难以点击。";
-        final IosSwitchView[] tinySwitch = new IosSwitchView[1];
-        final android.widget.SeekBar[] sizes = new android.widget.SeekBar[3];
-        final int[] lower = {PipSizing.MIN_PERCENT, PipConstants.MIN_DEFAULT_WIDTH, 65};
-        final int normalMinimum = Math.min(75, Math.max(lower[0], (int) Math.ceil(
-                previewPipSize(dm, lower[0], g.edgeMarginDp, false)[0] * 100.0
-                        / Math.min(dm.widthPixels, dm.heightPixels))));
-        final boolean[] allowTiny = {g.allowTinyPip};
-        tinySwitch[0] = SettingRows.addSwitchRow(winCard, palette, "允许突破最小尺寸", warning,
-                g.allowTinyPip, enabled -> {
-                    if (!enabled) {
-                        allowTiny[0] = false;
-                        prefsStore.putBoolean(PipConstants.KEY_ALLOW_TINY_PIP, false);
-                        sizes[0].setMin(normalMinimum - lower[0]);
-                        updateSizePreview(previewWindow, dm, sizes[0].getProgress() + lower[0],
-                                g.edgeMarginDp, false);
-                        return;
-                    }
-                    new AlertDialog.Builder(this).setTitle("允许突破最小尺寸")
-                            .setMessage(warning)
-                            .setPositiveButton("允许", (dialog, which) -> {
-                                allowTiny[0] = true;
-                                prefsStore.putBoolean(PipConstants.KEY_ALLOW_TINY_PIP, true);
-                                sizes[0].setMin(0);
-                            })
-                            .setNegativeButton("取消", (dialog, which) -> tinySwitch[0].setChecked(false, true))
-                            .setOnCancelListener(dialog -> tinySwitch[0].setChecked(false, true))
-                            .show();
-                });
-        final int[] upper = {75, PipConstants.MAX_DEFAULT_WIDTH, 100};
-        final int[] current = {g.minWidthPct, g.defaultWidthPct, g.maxWidthPct};
-        final int[] defaults = {PipConstants.DEFAULT_MIN_WIDTH_PCT,
-                PipConstants.DEFAULT_WIDTH_PCT, PipConstants.DEFAULT_MAX_WIDTH_PCT};
-        final String[] labels = {"最小浮窗大小", "默认浮窗大小", "最大浮窗大小"};
-        final String[] keys = {PipConstants.KEY_MIN_WIDTH_PCT,
-                PipConstants.KEY_DEFAULT_WIDTH_PCT, PipConstants.KEY_MAX_WIDTH_PCT};
-        for (int i = 0; i < sizes.length; i++) {
-            final int index = i;
-            winCard.addView(SettingRows.insetSeparator(this, palette));
-            sizes[i] = SettingRows.addSliderRow(winCard, palette, labels[i], lower[i], upper[i],
-                    current[i], defaults[i], value -> formatPipSize(dm, value, g.edgeMarginDp, allowTiny[0]),
-                    value -> {
-                        // Move the other size limits only when the selected value crosses them.
-                        for (int j = 0; j < sizes.length; j++) {
-                            int old = current[j];
-                            current[j] = j < index ? Math.min(old, value) : j > index ? Math.max(old, value) : value;
-                        }
-                        java.util.Map<String, Integer> changes = new java.util.LinkedHashMap<>();
-                        for (int j = 0; j < sizes.length; j++) {
-                            current[j] = Math.min(upper[j], Math.max(lower[j], current[j]));
-                            sizes[j].setProgress(current[j] - lower[j]);
-                            changes.put(keys[j], current[j]);
-                        }
-                        prefsStore.putSizeLimits(changes, keys[index]);
-                        updateSizePreview(previewWindow, dm, current[index], g.edgeMarginDp, allowTiny[0]);
-                    });
+        body.addView(SettingRows.sectionHeader(this,palette,getString(R.string.rc6_more),18));
+        LinearLayout more = group(body, false);
+        settingRow(more, getString(R.string.sandbox), R.drawable.ic_cp_box, "",
+                () -> startActivity(new Intent(this, PipSandboxActivity.class)));
+        settingRow(more, getString(R.string.backups), R.drawable.ic_cp_restore, "", this::showBackupSettings);
+        settingRow(more, getString(R.string.about_colorpip), R.drawable.ic_cp_info, PipConstants.MODULE_VERSION_NAME,
+                () -> AboutSheet.show(this, palette));
+        return body;
+    }
+
+    private void showAppearance() {
+        StudioSheet sheet = new StudioSheet(this, palette, getString(R.string.appearance));
+        for (int i = 0; i < appearanceLabels.length; i++) {
+            int mode = i;
+            sheet.option(appearanceLabels[i], 0, null, mode == appearance(), () -> {
+                if (mode == appearance()) return;
+                if (!reportSave(prefsStore.putInt(PipConstants.KEY_APPEARANCE, mode))) return;
+                recreate();
+            });
         }
-        if (!allowTiny[0]) sizes[0].setMin(normalMinimum - lower[0]);
-        updateSizePreview(previewWindow, dm, g.defaultWidthPct, g.edgeMarginDp, allowTiny[0]);
-        winCard.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSwitchRow(
-                winCard,
-                palette,
-                "连续播放记忆上次尺寸",
-                "重新进入画中画时自动沿用上一次调节的窗口大小（调节默认宽度后重置）",
-                g.rememberPipSize,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        prefsStore.putBoolean(PipConstants.KEY_REMEMBER_PIP_SIZE, value);
-                        notifySaved();
-                    }
-                });
-        winCard.addView(SettingRows.insetSeparator(this, palette));
-        LinearLayout winAdvGroup = SettingRows.addCollapsibleGroup(
-                winCard, palette, "展开边距与比例进阶项 ▾", "收起边距与比例进阶项 ▴");
-        winAdvGroup.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSliderRow(winAdvGroup, palette, "贴边安全边距", 0, 20, g.edgeMarginDp,
-                PipConstants.DEFAULT_EDGE_MARGIN_DP,
-                new SettingRows.ValueFormatter() {
-                    @Override
-                    public String format(int value) {
-                        return value + " dp · " + palette.dp(value) + "px";
-                    }
-                },
-                new SettingRows.IntValueCallback() {
-                    @Override
-                    public void onValueChanged(int value) {
-                        prefsStore.putInt(PipConstants.KEY_EDGE_MARGIN_DP, value);
-                    }
-                });
-        winAdvGroup.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSwitchRow(
-                winAdvGroup,
-                palette,
-                "解除 2.39:1 极端宽高比限制（进阶）",
-                "放宽 9:16 竖屏或 21:9 超宽电影进入原生画中画限制；需勾选「系统框架」生效",
-                g.unlockAspectRatio,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        prefsStore.putBoolean(PipConstants.KEY_UNLOCK_ASPECT_RATIO, value);
-                        notifySaved();
-                    }
-                });
-        header.addView(winCard);
-        header.addView(SettingRows.sectionFooter(this, palette, "提示：轻点滑块右侧蓝色数值即可一键复位该项默认值。"));
+        sheet.note(getString(R.string.appearance_tip, getString(R.string.menu_gestures)));
+        sheet.option(getString(R.string.rc6_motion), R.drawable.ic_rc6_tune,
+                getString(FacetDrawable.isLoop(this) ? R.string.rc6_loop : R.string.rc6_tap),
+                false, this::showMotion).show();
+    }
 
-        // Global Card 2: Gestures & Floating Menu
-        header.addView(SettingRows.sectionHeader(this, palette, "手势与悬浮菜单", 10));
-        LinearLayout physicsCard = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
-        SettingRows.addSegmentedRow(physicsCard, palette, "双击小窗行为", DOUBLE_TAP_LABELS, g.doubleTapMode,
-                new IosSegmentedControl.OnSegmentSelectedListener() {
-                    @Override
-                    public void onSegmentSelected(int index) {
-                        prefsStore.putInt(PipConstants.KEY_DOUBLE_TAP_MODE, index);
-                        notifySaved();
-                    }
-                });
-        physicsCard.addView(SettingRows.insetSeparator(this, palette));
-        final LinearLayout iosRenderGroup = new LinearLayout(this);
-        iosRenderGroup.setOrientation(LinearLayout.VERTICAL);
-        iosRenderGroup.setVisibility(g.menuStyle == PipConstants.MENU_STYLE_IOS ? View.VISIBLE : View.GONE);
-        iosRenderGroup.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSegmentedRow(iosRenderGroup, palette, "仿 iOS 小窗控件外观", APPEARANCE_LABELS,
-                prefsStore.raw().getInt(PipConstants.KEY_MENU_APPEARANCE, PipConstants.APPEARANCE_SYSTEM),
-                mode -> prefsStore.putInt(PipConstants.KEY_MENU_APPEARANCE, mode));
-        iosRenderGroup.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSegmentedRow(iosRenderGroup, palette, "仿 iOS 控件材质", IOS_RENDER_LABELS, g.iosRenderMode,
-                new IosSegmentedControl.OnSegmentSelectedListener() {
-                    @Override
-                    public void onSegmentSelected(int index) {
-                        prefsStore.putInt(PipConstants.KEY_IOS_RENDER_MODE, index);
-                        notifySaved();
-                    }
-                });
-        SettingRows.addSegmentedRow(iosRenderGroup, palette, "进度条拖动方式",
-                new String[]{"固定秒数", "按全片比例"}, prefsStore.raw().getInt(PipConstants.KEY_SCRUB_MODE, PipConstants.DEFAULT_SCRUB_MODE),
-                mode -> prefsStore.putInt(PipConstants.KEY_SCRUB_MODE, mode));
+    private void showWindowSettings() {
+        PipConfig g = prefsStore.getGlobalConfig();
+        StudioSheet sheet = new StudioSheet(this, palette, getString(R.string.window_margins));
+        String span = g.minWidthPct + "%   ·   " + g.defaultWidthPct + "%   ·   " + g.maxWidthPct + "%";
+        sheet.option(getString(R.string.size_range), R.drawable.ic_cp_window, span, false, () -> {
+            editor.open(null, getString(R.string.global));
+            switchPage(0);
+            editor.showRange();
+        });
+        LinearLayout card = group(sheet.content(), true);
+        IosSwitchView[] tiny = new IosSwitchView[1];
+        tiny[0] = SettingRows.addSwitchRow(card, palette, getString(R.string.allow_tiny), null, g.allowTinyPip, enabled -> {
+            if (!enabled) {
+                writeSetting(prefsStore.putBoolean(PipConstants.KEY_ALLOW_TINY_PIP, false));
+                return;
+            }
+            StudioSheet confirm = new StudioSheet(this, palette, getString(R.string.allow_tiny_confirm))
+                    .note(getString(R.string.allow_tiny_note))
+                    .primary(getString(R.string.allowed), () -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_ALLOW_TINY_PIP, true)))
+                    .secondary(getString(R.string.cancel), () -> tiny[0].setChecked(false, true));
+            confirm.setOnCancelListener(dialog -> tiny[0].setChecked(false, true));
+            confirm.show();
+        });
+        divide(card);
+        SettingRows.addSwitchRow(card, palette, getString(R.string.remember_size), getString(R.string.remember_size_note), g.rememberPipSize,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_REMEMBER_PIP_SIZE, value)));
+        divide(card);
+        SettingRows.addSliderRow(card, palette, getString(R.string.edge_margin), 0, 24, g.edgeMarginDp,
+                PipConstants.DEFAULT_EDGE_MARGIN_DP, value -> value + " dp",
+                value -> writeSetting(prefsStore.putInt(PipConstants.KEY_EDGE_MARGIN_DP, value)));
+        divide(card);
+        SettingRows.addSwitchRow(card, palette, getString(R.string.unlock_ratio), getString(R.string.unlock_ratio_note), g.unlockAspectRatio,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_UNLOCK_ASPECT_RATIO, value)));
+        sheet.show();
+    }
+
+    private void showMenuSettings() {
+        PipConfig g = prefsStore.getGlobalConfig();
+        StudioSheet sheet = new StudioSheet(this, palette, getString(R.string.menu_gestures));
+        LinearLayout controls = group(sheet.content(), true);
+        LinearLayout ios = new LinearLayout(this);
+        ios.setOrientation(LinearLayout.VERTICAL);
+        ios.setVisibility(g.menuStyle == PipConstants.MENU_STYLE_IOS ? View.VISIBLE : View.GONE);
+        SettingRows.addSegmentedRow(controls, palette, getString(R.string.menu_layout), menuLabels, g.menuStyle, mode -> {
+            writeSetting(prefsStore.putInt(PipConstants.KEY_MENU_STYLE, mode));
+            menuStyleValue.setText(menuLabels[mode]);
+            ios.setVisibility(mode == PipConstants.MENU_STYLE_IOS ? View.VISIBLE : View.GONE);
+        });
+        controls.addView(ios);
+        divide(ios);
+        SettingRows.addSegmentedRow(ios, palette, getString(R.string.control_appearance), appearanceLabels,
+                prefsStore.raw().getInt(PipConstants.KEY_MENU_APPEARANCE, appearance()),
+                mode -> writeSetting(prefsStore.putInt(PipConstants.KEY_MENU_APPEARANCE, mode)));
+        divide(ios);
+        SettingRows.addSegmentedRow(ios, palette, getString(R.string.control_material), getResources().getStringArray(R.array.ios_render_labels), g.iosRenderMode,
+                index -> writeSetting(prefsStore.putInt(PipConstants.KEY_IOS_RENDER_MODE, index)));
+        divide(ios);
         PipGlassProfile.Control blur = PipGlassProfile.Control.BACKDROP_BLUR;
-        SettingRows.addSliderRow(iosRenderGroup, palette, blur.label,
+        SettingRows.addSliderRow(ios, palette, getString(blur.label),
                 blur.sliderPosition(blur.minValue()), blur.sliderPosition(blur.maxValue()),
                 blur.sliderPosition(g.glassProfile.percent(blur)), blur.sliderPosition(blur.defaultValue),
-                blur::sliderLabel, position -> prefsStore.putInt(blur.key, blur.rawAtPosition(position)));
-        SettingRows.addSwitchRow(iosRenderGroup, palette, "折射和色散",
-                "统一控制系统画中画的六个控件，关闭后保留菜单和播放操作", g.videoRefraction,
-                value -> {
-                    prefsStore.putBoolean(PipConstants.KEY_VIDEO_REFRACTION, value);
-                    notifySaved();
+                blur::sliderLabel, position -> writeSetting(prefsStore.putInt(blur.key, blur.rawAtPosition(position))));
+        divide(ios);
+        SettingRows.addSwitchRow(ios, palette, getString(R.string.refraction), getString(R.string.six_controls), g.videoRefraction,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_VIDEO_REFRACTION, value)));
+        divide(ios);
+        LinearLayout fixedSeek = new LinearLayout(this);
+        fixedSeek.setOrientation(LinearLayout.VERTICAL);
+        fixedSeek.setVisibility(g.proportionalScrub ? View.GONE : View.VISIBLE);
+        SettingRows.addSegmentedRow(ios, palette, getString(R.string.seek_style),
+                new String[]{getString(R.string.fixed_interval), getString(R.string.relative_interval)},
+                g.proportionalScrub ? 1 : 0, mode -> {
+                    if (writeSetting(prefsStore.putInt(PipConstants.KEY_SCRUB_MODE, mode)))
+                        fixedSeek.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
                 });
-
-        SettingRows.addSegmentedRow(physicsCard, palette, "悬浮窗菜单排版", MENU_STYLE_LABELS, g.menuStyle,
-                new IosSegmentedControl.OnSegmentSelectedListener() {
-                    @Override
-                    public void onSegmentSelected(int index) {
-                        prefsStore.putInt(PipConstants.KEY_MENU_STYLE, index);
-                        iosRenderGroup.setVisibility(
-                                index == PipConstants.MENU_STYLE_IOS ? View.VISIBLE : View.GONE);
-                        notifySaved();
-                    }
-                });
-        physicsCard.addView(iosRenderGroup);
-        physicsCard.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSwitchRow(physicsCard, palette, "播完后自动关闭小窗",
-                "播放器确认已播完时关闭小窗；暂停、缓冲和继续连播时保留", g.closeOnCompletion,
-                value -> prefsStore.putBoolean(PipConstants.KEY_CLOSE_ON_COMPLETION, value));
-
-        physicsCard.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSegmentedRow(physicsCard, palette, "控件自动隐藏时长", MENU_TIMEOUT_LABELS,
-                timeoutIndex(g.menuTimeoutMs),
-                new IosSegmentedControl.OnSegmentSelectedListener() {
-                    @Override
-                    public void onSegmentSelected(int index) {
-                        prefsStore.putInt(PipConstants.KEY_MENU_TIMEOUT_MS, MENU_TIMEOUT_VALUES[index]);
-                        notifySaved();
-                    }
-                });
-        physicsCard.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSeekStepRow(physicsCard, palette, "全局默认快进步长", g.seekStepSec, seconds -> {
-            prefsStore.putInt(PipConstants.KEY_SEEK_STEP_SEC, seconds);
-            notifySaved();
-        });
-        physicsCard.addView(SettingRows.insetSeparator(this, palette));
-        LinearLayout gestureAdvGroup = SettingRows.addCollapsibleGroup(
-                physicsCard, palette, "展开拖拽手感与防误触项 ▾", "收起拖拽手感与防误触项 ▴");
-        gestureAdvGroup.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSegmentedRow(gestureAdvGroup, palette, "拖拽与回弹手感", SPRING_LABELS, g.springPreset,
-                new IosSegmentedControl.OnSegmentSelectedListener() {
-                    @Override
-                    public void onSegmentSelected(int index) {
-                        prefsStore.putInt(PipConstants.KEY_SPRING_PRESET, index);
-                        notifySaved();
-                    }
-                });
-        gestureAdvGroup.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSwitchRow(
-                gestureAdvGroup,
-                palette,
-                "完全自由悬停（关闭横向磁吸）",
-                "开启后小窗松手不再强制吸附左右边缘；大窗（≥74%）默认自动居中",
-                g.freeFloat,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        prefsStore.putBoolean(PipConstants.KEY_FREE_FLOAT, value);
-                        notifySaved();
-                    }
-                });
-        gestureAdvGroup.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSwitchRow(
-                gestureAdvGroup,
-                palette,
-                "禁止底部拖拽关闭小窗",
-                "隐藏拖动时底部弹出的大号「×」并禁用磁吸误关；关闭小窗时轻点小窗右上角「×」即可",
-                g.disableDragDismiss,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        prefsStore.putBoolean(PipConstants.KEY_DISABLE_DRAG_DISMISS, value);
-                        notifySaved();
-                    }
-                });
-        gestureAdvGroup.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSwitchRow(
-                gestureAdvGroup,
-                palette,
-                "iOS 极简菜单快进控制",
-                "将画中画中央控制区统一替换为「后退 N 秒 / 暂停 / 快进 N 秒」",
-                g.customMenuSeek,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        prefsStore.putBoolean(PipConstants.KEY_CUSTOM_MENU_SEEK, value);
-                        notifySaved();
-                    }
-                });
-        header.addView(physicsCard);
-
-        // Global Card 3: Playback Synergy & Maintenance Backup
-        header.addView(SettingRows.sectionHeader(this, palette, "播放协同与配置维护", 14));
-        LinearLayout powerCard = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
-        SettingRows.addSwitchRow(
-                powerCard,
-                palette,
-                "视频帧率低功耗协同",
-                "仅对小窗图层软上报实际视频帧率：背景静止时助力 LTPO 降刷省电",
-                g.frameRateSynergy,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        prefsStore.putBoolean(PipConstants.KEY_FRAME_RATE_SYNERGY, value);
-                        notifySaved();
-                    }
-                });
-        powerCard.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSwitchRow(
-                powerCard,
-                palette,
-                "小窗压低 HDR 峰值提亮",
-                "关闭时保留原生 HDR / 杜比视界；开启后仅在小窗状态抑制刺眼提亮并省电",
-                g.suppressHdrHeadroom,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        prefsStore.putBoolean(PipConstants.KEY_SUPPRESS_HDR_HEADROOM, value);
-                        notifySaved();
-                    }
-                });
-        powerCard.addView(SettingRows.insetSeparator(this, palette));
-        SettingRows.addSwitchRow(
-                powerCard,
-                palette,
-                "字幕与弹幕边缘防裁切",
-                "默认开启：自动检测并钳位越界字幕及弹幕安全区，避免小窗边缘与圆角裁切",
-                g.edgeGuard,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        prefsStore.putBoolean(PipConstants.KEY_EDGE_GUARD, value);
-                        notifySaved();
-                    }
-                });
-        powerCard.addView(SettingRows.insetSeparator(this, palette));
-        LinearLayout backupGroup = SettingRows.addCollapsibleGroup(
-                powerCard, palette, "展开配置备份与恢复选项 ▾", "收起配置备份与恢复选项 ▴");
-        backupGroup.addView(SettingRows.insetSeparator(this, palette));
-        backupGroup.addView(makeCenteredRow("导出全部配置备份 (.json)", palette.systemBlue, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                launchBackupExport();
-            }
-        }));
-        backupGroup.addView(SettingRows.insetSeparator(this, palette));
-        backupGroup.addView(makeCenteredRow("从备份文件恢复配置 (.json)", palette.systemBlue, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                launchBackupImport();
-            }
-        }));
-        backupGroup.addView(SettingRows.insetSeparator(this, palette));
-        backupGroup.addView(makeCenteredRow("恢复全局默认配置", palette.systemRed, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                confirmResetGlobalDefaults();
-            }
-        }));
-        powerCard.addView(SettingRows.insetSeparator(this, palette));
-        powerCard.addView(makeCenteredRow(getString(R.string.open_source_license), palette.systemBlue,
-                view -> showOpenSourceLicense()));
-        header.addView(powerCard);
-
-        // App list header, search & filter pills
-        appsHeaderView = SettingRows.sectionHeader(this, palette, getString(R.string.section_apps), 16);
-        header.addView(appsHeaderView);
-
-        header.addView(buildSearchAndTabs());
-        return header;
+        ios.addView(fixedSeek);
+        divide(fixedSeek);
+        SettingRows.addSliderRow(fixedSeek, palette, getString(R.string.scrub_seconds), 1,
+                PipConstants.MAX_SCRUB_SEC_PER_100_DP, g.scrubSecondsPer100Dp, PipConstants.DEFAULT_SCRUB_SEC_PER_100_DP,
+                value -> value + getString(R.string.seconds),
+                value -> writeSetting(prefsStore.putInt(PipConstants.KEY_SCRUB_SEC_PER_100_DP, value)));
+        divide(controls);
+        SettingRows.addDurationRow(controls, palette, getString(R.string.auto_hide), g.menuTimeoutMs, MENU_TIMEOUT_VALUES,
+                1000, ms -> writeSetting(prefsStore.putInt(PipConstants.KEY_MENU_TIMEOUT_MS, ms)));
+        LinearLayout gestures = group(sheet.content(), true);
+        SettingRows.addSegmentedRow(gestures, palette, getString(R.string.double_tap), getResources().getStringArray(R.array.double_tap_labels), g.doubleTapMode,
+                index -> writeSetting(prefsStore.putInt(PipConstants.KEY_DOUBLE_TAP_MODE, index)));
+        divide(gestures);
+        SettingRows.addSegmentedRow(gestures, palette, getString(R.string.drag_bounce), getResources().getStringArray(R.array.spring_labels), g.springPreset,
+                index -> writeSetting(prefsStore.putInt(PipConstants.KEY_SPRING_PRESET, index)));
+        divide(gestures);
+        SettingRows.addSwitchRow(gestures, palette, getString(R.string.float_free), getString(R.string.float_free_note), g.freeFloat,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_FREE_FLOAT, value)));
+        divide(gestures);
+        SettingRows.addSwitchRow(gestures, palette, getString(R.string.prevent_dismiss), getString(R.string.prevent_dismiss_note), g.disableDragDismiss,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_DISABLE_DRAG_DISMISS, value)));
+        sheet.show();
     }
 
-    private void showOpenSourceLicense() {
-        String license = getString(R.string.open_source_summary);
-        try (InputStream input = getAssets().open("LICENSE")) {
-            ByteArrayOutputStream text = new ByteArrayOutputStream();
-            byte[] buffer = new byte[4096];
-            int count;
-            while ((count = input.read(buffer)) != -1) text.write(buffer, 0, count);
-            license += "\n\n" + new String(text.toByteArray(), StandardCharsets.UTF_8);
-        } catch (java.io.IOException ignored) {}
-        new AlertDialog.Builder(this).setTitle(R.string.open_source_license).setMessage(license)
-                .setPositiveButton(android.R.string.ok, null).show();
+    private void showPlaybackSettings() {
+        PipConfig g = prefsStore.getGlobalConfig();
+        StudioSheet sheet = new StudioSheet(this, palette, getString(R.string.playback_captions));
+        LinearLayout card = group(sheet.content(), true);
+        SettingRows.addSwitchRow(card, palette, getString(R.string.custom_playback), getString(R.string.custom_playback_note), g.customMenuSeek,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_CUSTOM_MENU_SEEK, value)));
+        divide(card);
+        SettingRows.addSeekStepRow(card, palette, getString(R.string.skip_interval), g.seekStepSec,
+                seconds -> writeSetting(prefsStore.putInt(PipConstants.KEY_SEEK_STEP_SEC, seconds)));
+        divide(card);
+        SettingRows.addSwitchRow(card, palette, getString(R.string.auto_close), getString(R.string.auto_close_note), g.closeOnCompletion,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_CLOSE_ON_COMPLETION, value)));
+        divide(card);
+        SettingRows.addSwitchRow(card, palette, getString(R.string.match_frame_rate), getString(R.string.match_frame_rate_note), g.frameRateSynergy,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_FRAME_RATE_SYNERGY, value)));
+        divide(card);
+        SettingRows.addSwitchRow(card, palette, getString(R.string.limit_hdr), getString(R.string.pip_only), g.suppressHdrHeadroom,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_SUPPRESS_HDR_HEADROOM, value)));
+        divide(card);
+        SettingRows.addSwitchRow(card, palette, getString(R.string.guard_captions), getString(R.string.guard_captions_note), g.edgeGuard,
+                value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_EDGE_GUARD, value)));
+        sheet.show();
     }
 
-    private void confirmResetGlobalDefaults() {
-        new AlertDialog.Builder(this)
-                .setTitle("恢复全局默认配置")
-                .setMessage("将圆角、缩放范围、手感、菜单控制及帧率 HDR 等全部全局参数重置为出厂推荐值（保留各应用独立配置）？")
-                .setNegativeButton(R.string.btn_cancel, null)
-                .setPositiveButton("恢复默认", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        prefsStore.resetGlobalToDefaults();
-                        Toast.makeText(MainActivity.this, "已恢复全局默认配置", Toast.LENGTH_SHORT).show();
-                        recreate();
-                    }
-                })
-                .show();
-    }
-
-    private void addStatusRow(LinearLayout card) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(palette.dp(46));
-        row.setPadding(palette.dp(16), 0, palette.dp(16), 0);
-
-        TextView label = new TextView(this);
-        label.setText(R.string.row_module_status);
-        label.setTextColor(palette.label);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        statusDotView = new View(this);
-        statusDotView.setBackground(UiDrawables.circle(palette.systemOrange));
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(palette.dp(8), palette.dp(8));
-        dlp.rightMargin = palette.dp(6);
-        row.addView(statusDotView, dlp);
-
-        statusValueView = new TextView(this);
-        statusValueView.setTextColor(palette.secondaryLabel);
-        statusValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        row.addView(statusValueView);
-        card.addView(row);
-    }
-
-    private void addDiagnosticsRow(LinearLayout card) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(palette.dp(46));
-        row.setPadding(palette.dp(16), 0, palette.dp(16), 0);
-        row.setClickable(true);
-        row.setBackground(UiDrawables.groupedRowBackground(
-                palette.secondarySystemGroupedBackground, palette.rowHighlight, 0f, 0f));
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                startActivity(new Intent(MainActivity.this, DiagnosticsActivity.class));
-            }
-        });
-
-        TextView label = new TextView(this);
-        label.setText(R.string.row_diagnostics);
-        label.setTextColor(palette.label);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        diagBadgeView = new TextView(this);
-        diagBadgeView.setText("检测中");
-        diagBadgeView.setTextColor(palette.secondaryLabel);
-        diagBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_SUBHEAD);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.rightMargin = palette.dp(6);
-        row.addView(diagBadgeView, blp);
-
-        ImageView chev = new ImageView(this);
-        chev.setImageDrawable(UiDrawables.tintedVector(this, R.drawable.ic_chevron_right, palette.tertiaryLabel));
-        row.addView(chev, new LinearLayout.LayoutParams(palette.dp(12), palette.dp(12)));
-        card.addView(row);
-    }
-
-    private void addOverrideCountRow(LinearLayout card) {
-        LinearLayout countRow = new LinearLayout(this);
-        countRow.setOrientation(LinearLayout.HORIZONTAL);
-        countRow.setGravity(Gravity.CENTER_VERTICAL);
-        countRow.setMinimumHeight(palette.dp(44));
-        countRow.setPadding(palette.dp(16), 0, palette.dp(16), 0);
-
-        TextView clabel = new TextView(this);
-        clabel.setText("已独立配置应用");
-        clabel.setTextColor(palette.label);
-        clabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        countRow.addView(clabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        overrideCountValueView = new TextView(this);
-        overrideCountValueView.setTextColor(palette.secondaryLabel);
-        overrideCountValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        countRow.addView(overrideCountValueView);
-        card.addView(countRow);
-    }
-
-    private View makeCenteredRow(String title, int textColor, View.OnClickListener listener) {
-        TextView row = new TextView(this);
-        row.setText(title);
-        row.setTextColor(textColor);
-        row.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        row.setTypeface(palette.fontRegular);
-        row.setGravity(Gravity.CENTER);
-        row.setMinimumHeight(palette.dp(46));
-        row.setOnClickListener(listener);
-        row.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return row;
+    private void showBackupSettings() {
+        new StudioSheet(this, palette, getString(R.string.backups))
+                .option(getString(R.string.export_all), R.drawable.ic_cp_box, null, false, this::launchBackupExport)
+                .option(getString(R.string.restore_backup), R.drawable.ic_cp_restore, getString(R.string.restore_backup_note), false, this::launchBackupImport)
+                .danger(getString(R.string.reset_global), () -> new StudioSheet(this, palette, getString(R.string.reset_global_confirm))
+                        .note(getString(R.string.reset_global_note))
+                        .danger(getString(R.string.reset), () -> {
+                            PrefsStore.ImportResult result = prefsStore.resetGlobalToDefaults();
+                            if (!reportSave(result)) return;
+                            if (result == PrefsStore.ImportResult.SAVED)
+                                Toast.makeText(this, getString(R.string.reset_done), Toast.LENGTH_SHORT).show();
+                            recreate();
+                        }).secondary(getString(R.string.cancel), () -> {}).show()).show();
     }
 
     private void launchBackupExport() {
@@ -932,7 +703,7 @@ public class MainActivity extends AppearanceActivity {
         try {
             startActivityForResult(intent, REQ_BACKUP_EXPORT);
         } catch (Throwable t) {
-            Toast.makeText(this, "未找到可用的系统文件选择器", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.no_picker), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -943,60 +714,31 @@ public class MainActivity extends AppearanceActivity {
         try {
             startActivityForResult(intent, REQ_BACKUP_IMPORT);
         } catch (Throwable t) {
-            Toast.makeText(this, "未找到可用的系统文件选择器", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.no_picker), Toast.LENGTH_SHORT).show();
         }
-    }
-
-    private void addSandboxRow(LinearLayout card) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(palette.dp(48));
-        row.setPadding(palette.dp(16), 0, palette.dp(16), 0);
-        row.setClickable(true);
-        row.setBackground(UiDrawables.groupedRowBackground(
-                palette.secondarySystemGroupedBackground, palette.rowHighlight, 0f, palette.dpF(12f)));
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                startActivity(new Intent(MainActivity.this, PipSandboxActivity.class));
-            }
-        });
-
-        TextView title = new TextView(this);
-        title.setText(R.string.row_sandbox);
-        title.setTextColor(palette.systemBlue);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        title.setTypeface(palette.fontSemibold);
-        row.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        ImageView chev = new ImageView(this);
-        chev.setImageDrawable(UiDrawables.tintedVector(this, R.drawable.ic_chevron_right, palette.systemBlue));
-        row.addView(chev, new LinearLayout.LayoutParams(palette.dp(14), palette.dp(14)));
-        card.addView(row);
     }
 
     private View buildSearchAndTabs() {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(palette.dp(16), palette.dp(2), palette.dp(16), palette.dp(8));
+        wrap.setPadding(palette.unit(4.4f), palette.dp(2), palette.unit(4.4f), palette.dp(4));
 
         LinearLayout searchBox = new LinearLayout(this);
         searchBox.setOrientation(LinearLayout.HORIZONTAL);
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
-        searchBox.setBackground(UiDrawables.roundRect(palette.searchFill, palette.dp(10), 0, 0));
-        searchBox.setPadding(palette.dp(10), 0, palette.dp(8), 0);
+        searchBox.setBackground(UiDrawables.roundRect(palette.navBarTranslucent, palette.dp(17), 0, 0));
+        searchBox.setPadding(palette.dp(14), 0, palette.dp(4), 0);
+        searchBox.setMinimumHeight(palette.dp(46));
 
         ImageView sIcon = new ImageView(this);
-        sIcon.setImageDrawable(UiDrawables.tintedVector(this, R.drawable.ic_search, palette.secondaryLabel));
+        sIcon.setImageDrawable(UiDrawables.tintedVector(this, R.drawable.ic_cp_search, palette.secondaryLabel));
         searchBox.addView(sIcon, new LinearLayout.LayoutParams(palette.dp(16), palette.dp(16)));
 
         searchInputView = new EditText(this);
         searchInputView.setHint(R.string.search_apps_hint);
         searchInputView.setHintTextColor(palette.secondaryLabel);
         searchInputView.setTextColor(palette.label);
-        searchInputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
+        searchInputView.setTextSize(palette.type(3.65f));
         searchInputView.setBackground(null);
         searchInputView.setSingleLine(true);
         searchInputView.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
@@ -1020,7 +762,10 @@ public class MainActivity extends AppearanceActivity {
         searchBox.addView(searchInputView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         searchClearView = new ImageView(this);
-        searchClearView.setImageDrawable(UiDrawables.tintedVector(this, R.drawable.ic_clear, palette.secondaryLabel));
+        searchClearView.setImageDrawable(UiDrawables.tintedVector(this, R.drawable.ic_cp_x, palette.secondaryLabel));
+        searchClearView.setContentDescription(getString(R.string.rc6_search_clear));
+        int pad = palette.dp(13);
+        searchClearView.setPadding(pad,pad,pad,pad);
         searchClearView.setVisibility(View.GONE);
         searchClearView.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1028,16 +773,19 @@ public class MainActivity extends AppearanceActivity {
                 searchInputView.setText("");
             }
         });
-        searchBox.addView(searchClearView, new LinearLayout.LayoutParams(palette.dp(18), palette.dp(18)));
+        searchBox.addView(searchClearView, new LinearLayout.LayoutParams(palette.dp(44), palette.dp(44)));
 
         wrap.addView(searchBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        IosSegmentedControl seg = new IosSegmentedControl(
+        IosSegmentedControl seg = filter = new IosSegmentedControl(
                 this,
                 palette,
                 new String[]{getString(R.string.tab_custom), getString(R.string.tab_pip), getString(R.string.tab_all)},
                 1);
+        FrostFrame.surface(searchBox, palette.dp(17));
+        FrostFrame.surface(seg, palette.dp(19));
+        seg.setBackground(UiDrawables.roundRect(palette.dark ? 0x99304760 : 0x38ecf6ff, palette.dp(19), 0, 0));
         seg.setOnSegmentSelectedListener(new IosSegmentedControl.OnSegmentSelectedListener() {
             @Override
             public void onSegmentSelected(int index) {
@@ -1058,61 +806,32 @@ public class MainActivity extends AppearanceActivity {
         return wrap;
     }
 
-    private String formatPipSize(DisplayMetrics dm, int value, int marginDp, boolean allowTiny) {
-        int[] size = previewPipSize(dm, value, marginDp, allowTiny);
-        return value + "% · " + size[0] + " × " + size[1];
-    }
-
-    private static int[] previewPipSize(DisplayMetrics dm, int value, int marginDp, boolean allowTiny) {
-        int margin = Math.round(marginDp * dm.density);
-        return PipSizing.dimensions(dm.widthPixels, dm.heightPixels,
-                Math.max(1, dm.widthPixels - 2 * margin), Math.max(1, dm.heightPixels - 4 * margin),
-                PipSizing.REFERENCE_ASPECT, value / 100f, dm.density,
-                TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, dm), allowTiny);
-    }
-
-    private void updateSizePreview(View previewWindow, DisplayMetrics dm, int value,
-                                   int marginDp, boolean allowTiny) {
-        int[] size = previewPipSize(dm, value, marginDp, allowTiny);
-        int width = Math.round(palette.dp(144) * (float) size[0] / Math.min(dm.widthPixels, dm.heightPixels));
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-                width, Math.round(width / PipSizing.REFERENCE_ASPECT), Gravity.CENTER);
-        previewWindow.setLayoutParams(params);
+    private void showStatus(String status, boolean good) {
+        boolean enabled = prefsStore.getGlobalConfig().globalEnabled;
+        String title = !enabled ? getString(R.string.rc6_status_disabled)
+                : good ? getString(R.string.rc6_enabled) : status;
+        boolean warning = enabled && !good;
+        int ink = warning ? (palette.dark ? 0xffffd083 : 0xff914800) : palette.label;
+        diagBadgeView.setText(title);
+        diagBadgeView.setTextColor(ink);
+        statusDetail.setText(!enabled ? getString(R.string.rc6_status_off)
+                : good ? "SystemUI · " + PipConstants.MODULE_VERSION_NAME
+                : getString(status.equals(getString(R.string.reload_required))
+                         ? R.string.rc6_status_update : R.string.rc6_status_hint));
+        statusOrbit.setColor(warning ? ink : palette.dark ? 0xff8abfdf : 0xff3d668e);
+        statusOrbit.setActive(enabled && good);
+        statusCard.setBackground(warning ? UiDrawables.roundRect(palette.dark ? 0xf54c3512 : 0xffffefd5,
+                palette.dp(23),0,0) : StudioChrome.glass(palette,palette.dp(23),false));
+        editor.status(title, enabled && good);
     }
 
     private void refreshStatusSection() {
-        final boolean selfHook = ModuleStatus.isSelfHookActive();
-        final boolean worldOk = prefsStore.isWorldReadable();
-        if (selfHook && worldOk) {
-            statusDotView.setBackground(UiDrawables.circle(palette.systemGreen));
-            statusValueView.setText(R.string.status_active);
-            statusFooterView.setText(R.string.status_footer_active);
-        } else if (selfHook) {
-            statusDotView.setBackground(UiDrawables.circle(palette.systemOrange));
-            statusValueView.setText(R.string.status_restricted);
-            statusFooterView.setText(R.string.status_footer_inactive);
-        } else {
-            statusDotView.setBackground(UiDrawables.circle(palette.systemOrange));
-            statusValueView.setText(R.string.status_inactive);
-            statusFooterView.setText(R.string.status_footer_inactive);
-        }
-        overrideCountValueView.setText(String.valueOf(prefsStore.countOverriddenApps()));
-
-        if (!selfHook || !worldOk) {
-            if (diagBadgeView != null) {
-                diagBadgeView.setText("待修复");
-                diagBadgeView.setTextColor(palette.systemOrange);
-            }
-            if (anomalyBannerCard != null && anomalyBannerTextView != null) {
-                anomalyBannerTextView.setText(selfHook
-                        ? "跨进程配置文件权限受限，点击进入诊断中心一键修复 ›"
-                        : "模块尚未在 LSPosed 激活，点击进入诊断中心查看排查步骤 ›");
-                anomalyBannerCard.setVisibility(View.VISIBLE);
-            }
+        final int gen = ++pingGeneration;
+        boolean active = ModuleStatus.isSelfHookActive();
+        if (!active || !prefsStore.isWorldReadable()) {
+            showStatus(active ? getString(R.string.restricted) : getString(R.string.inactive), false);
             return;
         }
-
-        final int gen = ++pingGeneration;
         final boolean[] handled = {false};
         try {
             ConfigSignals.ping(this, new BroadcastReceiver() {
@@ -1123,16 +842,13 @@ public class MainActivity extends AppearanceActivity {
                     }
                     handled[0] = true;
                     Bundle extras = getResultExtras(true);
-                    boolean alive = getResultCode() == RESULT_OK && extras != null
-                            && extras.getBoolean("alive", false);
-                    int sysCode = (extras != null) ? extras.getInt("version_code", 0) : 0;
-                    String sysVer = (extras != null) ? extras.getString("version_name", "") : "";
-                    updateHandshakeBanner(alive, sysCode, sysVer);
+                    SystemUiStatus status = SystemUiStatus.from(getResultCode() == RESULT_OK, extras);
+                    showStatus(getString(status.label), status == SystemUiStatus.READY);
                 }
             }, mainHandler);
         } catch (Throwable ignored) {
             handled[0] = true;
-            updateHandshakeBanner(false, 0, "");
+            showStatus(getString(SystemUiStatus.OFFLINE.label), false);
         }
 
         mainHandler.postDelayed(new Runnable() {
@@ -1140,111 +856,116 @@ public class MainActivity extends AppearanceActivity {
             public void run() {
                 if (gen == pingGeneration && !handled[0]) {
                     // A delayed reply for this generation can still clear the warning.
-                    updateHandshakeBanner(false, 0, "");
+                    showStatus(getString(SystemUiStatus.OFFLINE.label), false);
                 }
             }
         }, DiagnosticsActivity.PING_TIMEOUT_MS);
     }
 
-    private void updateHandshakeBanner(boolean sysUiAlive, int sysCode, String sysVer) {
-        if (sysUiAlive && sysCode == PipConstants.MODULE_VERSION_CODE) {
-            if (diagBadgeView != null) {
-                diagBadgeView.setText("全链路正常");
-                diagBadgeView.setTextColor(palette.systemGreen);
-            }
-            if (anomalyBannerCard != null) {
-                anomalyBannerCard.setVisibility(View.GONE);
-            }
-        } else {
-            if (diagBadgeView != null) {
-                diagBadgeView.setText("待重启生效");
-                diagBadgeView.setTextColor(palette.systemOrange);
-            }
-            if (anomalyBannerCard != null && anomalyBannerTextView != null) {
-                anomalyBannerTextView.setText(sysUiAlive
-                        ? "检测到 SystemUI 仍运行旧版 v" + sysVer + "，点此进入诊断中心一键重启生效 ›"
-                        : "检测到 SystemUI 尚未加载新版 v" + PipConstants.MODULE_VERSION_NAME + "，点此进入诊断中心一键重启 ›");
-                anomalyBannerCard.setVisibility(View.VISIBLE);
-            }
+    private final BroadcastReceiver packageChanges = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            String pkg = intent.getData().getSchemeSpecificPart();
+            if (inventory == null && !prefsStore.hasAppOverride(pkg)) return;
+            if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
+                    && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
+            iconCache.remove(pkg);
+            refreshPackage(pkg);
         }
-    }
+    };
+    private final ExecutorService packageReader = Executors.newSingleThreadExecutor();
 
-    private void loadAppsAsync() {
-        isLoading = true;
-        listAdapter.notifyDataSetChanged();
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                List<PackageInfo> packages = pm.getInstalledPackages(PackageManager.GET_ACTIVITIES);
-                final List<AppEntry> result = new ArrayList<>();
-                for (PackageInfo pi : packages) {
-                    ApplicationInfo ai = pi.applicationInfo;
-                    if (ai == null) {
-                        continue;
-                    }
-                    String pkg = ai.packageName;
-                    boolean supportsPip = hasPipActivity(pi.activities);
-                    boolean isSystem = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
-                    boolean isMedia = KNOWN_MEDIA_PACKAGES.contains(pkg)
-                            || PipConstants.isBiliFamilyPackage(pkg)
-                            || pkg.contains("danmaku")
-                            || pkg.contains("emby")
-                            || pkg.contains("jellyfin")
-                            || pkg.contains("mpv")
-                            || pkg.contains("vlc");
-                    if (!supportsPip && !isMedia && isSystem) {
-                        continue;
-                    }
-                    CharSequence labelCs = ai.loadLabel(pm);
-                    String label = labelCs != null ? labelCs.toString().trim() : pkg;
-                    if (label.isEmpty()) {
-                        label = pkg;
-                    }
-                    result.add(new AppEntry(pkg, label, supportsPip, isSystem, isMedia));
-                }
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        allApps = result;
-                        isLoading = false;
-                        applyFilterAndSort();
-                    }
-                });
+    private void refreshPackage(String pkg) {
+        packageReader.execute(() -> {
+            AppEntry current;
+            try {
+                current = appEntry(pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES));
+            } catch (PackageManager.NameNotFoundException removed) {
+                current = null;
             }
+            AppEntry updated = current;
+            mainHandler.post(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                if (inventory == null) {
+                    if (updated == null) profileNames.remove(pkg);
+                    else profileNames.put(pkg, updated.label);
+                    return;
+                }
+                allApps.removeIf(app -> pkg.equals(app.packageName));
+                if (updated != null) {
+                    int at = Collections.binarySearch(allApps,updated,appOrder());
+                    allApps.add(at < 0 ? -at - 1 : at,updated);
+                }
+                applyFilterAndSort();
+            });
         });
     }
 
+    private AppEntry appEntry(PackageInfo pi) {
+        ApplicationInfo ai = pi.applicationInfo;
+        if (ai == null) return null;
+        String pkg = pi.packageName;
+        boolean supportsPip = hasPipActivity(pi.activities);
+        boolean isSystem = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+        boolean isMedia = KNOWN_MEDIA_PACKAGES.contains(pkg) || PipConstants.isBiliFamilyPackage(pkg)
+                || pkg.contains("danmaku") || pkg.contains("emby") || pkg.contains("jellyfin")
+                || pkg.contains("mpv") || pkg.contains("vlc");
+        if (!supportsPip && !isMedia && isSystem) return null;
+        CharSequence name = ai.loadLabel(pm);
+        String label = name != null ? name.toString().trim() : "";
+        return new AppEntry(pkg, label.isEmpty() ? pkg : label, supportsPip, isSystem, isMedia,
+                BiliCompatibility.from(pi));
+    }
+
+    private Comparator<AppEntry> appOrder() {
+        Collator collator = Collator.getInstance(getResources().getConfiguration().getLocales().get(0));
+        return Comparator.comparing((AppEntry a) -> !a.isKnownMedia)
+                .thenComparing(a -> !a.supportsPip)
+                .thenComparing((a,b) -> collator.compare(a.label, b.label));
+    }
+
+    private void loadAppsAsync() {
+        if (inventory != null) return;
+        inventory = new CompletableFuture<>();
+        packageReader.execute(() -> {
+            List<AppEntry> entries = new ArrayList<>();
+            for (PackageInfo pi : pm.getInstalledPackages(PackageManager.GET_ACTIVITIES)) {
+                if (Thread.currentThread().isInterrupted()) return;
+                AppEntry entry = appEntry(pi);
+                if (entry != null) entries.add(entry);
+            }
+            entries.sort(appOrder());
+            mainHandler.post(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                allApps = entries;
+                inventory.complete(null);
+                applyFilterAndSort();
+                listView.setSelectionFromTop(savedListIndex, savedListTop);
+                profileNames.clear();
+            });
+        });
+    }
+
+    // ActivityInfo.FLAG_SUPPORTS_PICTURE_IN_PICTURE in the platform (not in SDK stubs).
+    private static final int SUPPORTS_PIP = 0x00400000;
+
     private static boolean hasPipActivity(ActivityInfo[] activities) {
-        if (activities == null) {
-            return false;
-        }
-        Method m = null;
-        try {
-            m = ActivityInfo.class.getMethod("supportsPictureInPicture");
-        } catch (NoSuchMethodException ignored) {}
+        if (activities == null) return false;
         for (ActivityInfo info : activities) {
-            if (info == null) {
-                continue;
-            }
-            if (m != null) {
-                try {
-                    if (Boolean.TRUE.equals(m.invoke(info))) {
-                        return true;
-                    }
-                } catch (Throwable ignored) {}
-            }
-            if ((info.flags & 0x00400000) != 0) {
-                return true;
-            }
+            if (info != null && (info.flags & SUPPORTS_PIP) != 0) return true;
         }
         return false;
     }
 
     private void applyFilterAndSort() {
+        if (isLoading()) return;
         String q = searchQuery.toLowerCase(Locale.ROOT);
+        // Package order is prepared off the UI thread. Search only partitions
+        // the stable list once, with no repeated preference reads in a sort.
         List<AppEntry> filtered = new ArrayList<>();
+        List<AppEntry> inherited = new ArrayList<>();
+        Set<String> customPackages = new HashSet<>(prefsStore.getOverriddenPackages());
         for (AppEntry entry : allApps) {
-            boolean custom = prefsStore.hasAppOverride(entry.packageName);
+            boolean custom = customPackages.contains(entry.packageName);
             if (currentFilter == FilterMode.CUSTOM && !custom) {
                 continue;
             }
@@ -1253,110 +974,48 @@ public class MainActivity extends AppearanceActivity {
             }
             if (!q.isEmpty()
                     && !entry.label.toLowerCase(Locale.ROOT).contains(q)
-                    && !entry.packageName.toLowerCase(Locale.ROOT).contains(q)) {
+                    && !entry.packageName.toLowerCase(Locale.ROOT).contains(q)
+                    && !(entry.support != null && ("bilibili".contains(q) || "b站".contains(q)))) {
                 continue;
             }
-            filtered.add(entry);
+            (custom ? filtered : inherited).add(entry);
         }
-
-        final Collator collator = Collator.getInstance(Locale.CHINA);
-        Collections.sort(filtered, new Comparator<AppEntry>() {
-            @Override
-            public int compare(AppEntry a, AppEntry b) {
-                boolean ca = prefsStore.hasAppOverride(a.packageName);
-                boolean cb = prefsStore.hasAppOverride(b.packageName);
-                if (ca != cb) {
-                    return ca ? -1 : 1;
-                }
-                if (a.isKnownMedia != b.isKnownMedia) {
-                    return a.isKnownMedia ? -1 : 1;
-                }
-                if (a.supportsPip != b.supportsPip) {
-                    return a.supportsPip ? -1 : 1;
-                }
-                return collator.compare(a.label, b.label);
-            }
-        });
+        filtered.addAll(inherited);
         filteredApps = filtered;
-        appsHeaderView.setText(getString(R.string.section_apps) + " (" + filteredApps.size() + ")");
+        appsHeaderView.setText(getString(R.string.section_apps) + "  " + filteredApps.size()
+                + (currentFilter == FilterMode.CUSTOM ? "" : getString(R.string.app_count_custom) + customPackages.size()));
         listAdapter.notifyDataSetChanged();
     }
 
     private void openAppConfigSheet(AppEntry app) {
-        PipConfig cfg = prefsStore.getConfigForPackage(app.packageName);
-        new AppConfigSheetDialog(
-                this,
-                palette,
-                app,
-                cfg,
-                new AppConfigSheetDialog.Callback() {
-                    @Override
-                    public void onSave(
-                            String packageName,
-                            boolean overrideEnabled,
-                            int cornerDp,
-                            int defaultWidthPct,
-                            int seekStepSec,
-                            boolean suppressHdr,
-                            boolean audioGuard,
-                            boolean danmakuKeep,
-                            int danmakuScalePct,
-                            int subtitleScalePct,
-                            int danmakuArea,
-                            boolean danmakuAvoidSub,
-                            boolean fallbackPip) {
-                        prefsStore.saveAppOverride(
-                                packageName,
-                                overrideEnabled,
-                                cornerDp,
-                                defaultWidthPct,
-                                seekStepSec,
-                                suppressHdr,
-                                audioGuard,
-                                danmakuKeep,
-                                danmakuScalePct,
-                                subtitleScalePct,
-                                danmakuArea,
-                                danmakuAvoidSub,
-                                fallbackPip);
-                        refreshStatusSection();
-                        applyFilterAndSort();
-                        notifySaved();
-                    }
+        openAppConfigSheet(app, null);
+    }
 
-                    @Override
-                    public void onClearOverride(String packageName) {
-                        prefsStore.clearAppOverride(packageName);
-                        refreshStatusSection();
-                        applyFilterAndSort();
-                        Toast.makeText(MainActivity.this, "已清除独立配置，恢复跟随全局", Toast.LENGTH_SHORT).show();
-                    }
-                }).show();
+    private void openAppConfigSheet(AppEntry app, Bundle restored) {
+        appSheet = new AppConfigSheetDialog(this, palette, app, restored);
+        appSheet.show();
+    }
+
+    private boolean writeSetting(PrefsStore.ImportResult result) {
+        if (reportSave(result)) return true;
+        // Rebind immediate settings to the restored store, preserving the editor draft.
+        recreate();
+        return false;
     }
 
     private void notifySaved() {
         Toast.makeText(this, R.string.toast_saved, Toast.LENGTH_SHORT).show();
     }
 
-    private static int timeoutIndex(int ms) {
-        for (int i = 0; i < MENU_TIMEOUT_VALUES.length; i++) {
-            if (MENU_TIMEOUT_VALUES[i] == ms) {
-                return i;
-            }
-        }
-        return 2; // 3500ms default
-    }
-
-
     private final class AppListAdapter extends BaseAdapter {
         @Override
         public int getCount() {
-            return isLoading ? 1 : Math.max(1, filteredApps.size());
+            return isLoading() ? 1 : Math.max(1, filteredApps.size());
         }
 
         @Override
         public Object getItem(int position) {
-            return (!isLoading && position < filteredApps.size()) ? filteredApps.get(position) : null;
+            return (!isLoading() && position < filteredApps.size()) ? filteredApps.get(position) : null;
         }
 
         @Override
@@ -1366,7 +1025,7 @@ public class MainActivity extends AppearanceActivity {
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
-            if (isLoading) {
+            if (isLoading()) {
                 LinearLayout box = new LinearLayout(MainActivity.this);
                 box.setOrientation(LinearLayout.VERTICAL);
                 box.setGravity(Gravity.CENTER);
@@ -1383,94 +1042,51 @@ public class MainActivity extends AppearanceActivity {
 
             if (filteredApps.isEmpty()) {
                 TextView empty = new TextView(MainActivity.this);
-                empty.setText("未找到符合条件的应用");
+                empty.setText(getString(R.string.no_apps));
                 empty.setTextColor(palette.secondaryLabel);
                 empty.setGravity(Gravity.CENTER);
                 empty.setPadding(palette.dp(24), palette.dp(32), palette.dp(24), palette.dp(32));
                 return empty;
             }
 
-            final AppEntry entry = filteredApps.get(position);
-            boolean first = position == 0;
-            boolean last = position == filteredApps.size() - 1;
-            float r = palette.dpF(12f);
+            AppRow holder = convertView != null && convertView.getTag() instanceof AppRow
+                    ? (AppRow) convertView.getTag() : new AppRow();
+            holder.bind(filteredApps.get(position), position == 0, position == filteredApps.size() - 1);
+            return holder.rowWrap;
+        }
+    }
 
-            FrameLayout rowWrap = new FrameLayout(MainActivity.this);
-            rowWrap.setPadding(palette.dp(16), 0, palette.dp(16), 0);
+    private final class AppRow {
+        final int gap = palette.unit(2.6f), r = gap + palette.unit(2.5f);
+        final FrameLayout rowWrap;
+        final LinearLayout row;
+        final AppIdentity identity;
+        final TextView tagTv;
+        final ImageView iconView;
+        final View sep;
 
-            LinearLayout row = new LinearLayout(MainActivity.this);
+        AppRow() {
+            rowWrap = new FrameLayout(MainActivity.this);
+            rowWrap.setPadding(palette.unit(4.4f), 0, palette.unit(4.4f), 0);
+
+            row = new LinearLayout(MainActivity.this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(palette.dp(14), palette.dp(10), palette.dp(14), palette.dp(10));
-            row.setBackground(UiDrawables.groupedRowBackground(
-                    palette.secondarySystemGroupedBackground,
-                    palette.rowHighlight,
-                    first ? r : 0f,
-                    last ? r : 0f));
-
-            final ImageView iconView = new ImageView(MainActivity.this);
-            UiDrawables.applyRoundedRectClip(iconView, palette.dpF(8f));
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(palette.dp(36), palette.dp(36));
-            ilp.rightMargin = palette.dp(12);
+            row.setPadding(gap, gap, palette.unit(3), gap);
+            row.setMinimumHeight(palette.dp(68));
+            iconView = new ImageView(MainActivity.this);
+            UiDrawables.applyRoundedRectClip(iconView, r - gap);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(palette.unit(10.5f), palette.unit(10.5f));
+            ilp.rightMargin = palette.unit(2.7f);
             row.addView(iconView, ilp);
 
-            Drawable cached = iconCache.get(entry.packageName);
-            if (cached != null) {
-                iconView.setImageDrawable(cached);
-            } else {
-                iconView.setImageDrawable(null);
-                iconView.setTag(entry.packageName);
-                executor.execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            final Drawable loaded = pm.getApplicationIcon(entry.packageName);
-                            iconCache.put(entry.packageName, loaded);
-                            mainHandler.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (entry.packageName.equals(iconView.getTag())) {
-                                        iconView.setImageDrawable(loaded);
-                                    }
-                                }
-                            });
-                        } catch (Throwable ignored) {}
-                    }
-                });
-            }
+            identity = new AppIdentity(MainActivity.this, palette);
+            row.addView(identity, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            LinearLayout textCol = new LinearLayout(MainActivity.this);
-            textCol.setOrientation(LinearLayout.VERTICAL);
-
-            TextView titleTv = new TextView(MainActivity.this);
-            titleTv.setText(entry.label);
-            titleTv.setTextColor(palette.label);
-            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-            titleTv.setTypeface(palette.fontRegular);
-            titleTv.setSingleLine(true);
-            titleTv.setEllipsize(TextUtils.TruncateAt.END);
-            textCol.addView(titleTv);
-
-            TextView pkgTv = new TextView(MainActivity.this);
-            pkgTv.setText(entry.packageName);
-            pkgTv.setTextColor(palette.secondaryLabel);
-            pkgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_CAPTION);
-            pkgTv.setSingleLine(true);
-            pkgTv.setEllipsize(TextUtils.TruncateAt.END);
-            textCol.addView(pkgTv);
-
-            row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            boolean custom = prefsStore.hasAppOverride(entry.packageName);
-            TextView tagTv = new TextView(MainActivity.this);
-            tagTv.setText(custom ? "已自定义" : (entry.supportsPip ? "原生 PiP" : "媒体"));
-            tagTv.setTextColor(custom ? palette.systemBlue : palette.secondaryLabel);
-            tagTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_CAPTION);
-            tagTv.setTypeface(custom ? palette.fontSemibold : palette.fontRegular);
+            tagTv = new TextView(MainActivity.this);
+            tagTv.setTextSize(palette.type(3.15f));
+            tagTv.setMaxWidth(palette.unit(23));
             tagTv.setPadding(palette.dp(8), palette.dp(3), palette.dp(8), palette.dp(3));
-            if (custom) {
-                tagTv.setBackground(UiDrawables.roundRect(palette.tagBlueBg, palette.dpF(6f), 0, 0));
-            }
             LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             tagLp.rightMargin = palette.dp(8);
@@ -1478,22 +1094,50 @@ public class MainActivity extends AppearanceActivity {
 
             ImageView chev = new ImageView(MainActivity.this);
             chev.setImageDrawable(UiDrawables.tintedVector(
-                    MainActivity.this, R.drawable.ic_chevron_right, palette.tertiaryLabel));
+                    MainActivity.this, R.drawable.ic_cp_right, palette.tertiaryLabel));
             row.addView(chev, new LinearLayout.LayoutParams(palette.dp(12), palette.dp(12)));
 
             rowWrap.addView(row, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            if (!last) {
-                View sep = new View(MainActivity.this);
-                sep.setBackgroundColor(palette.separator);
-                FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, palette.hairlinePx());
-                slp.gravity = Gravity.BOTTOM;
-                slp.leftMargin = palette.dp(62);
-                rowWrap.addView(sep, slp);
-            }
-            return rowWrap;
+            sep = new View(MainActivity.this);
+            sep.setBackgroundColor(palette.separator);
+            FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, palette.hairlinePx());
+            slp.gravity = Gravity.BOTTOM;
+            slp.leftMargin = gap + ilp.width + ilp.rightMargin;
+            slp.rightMargin = palette.unit(4);
+            rowWrap.addView(sep, slp);
+            rowWrap.setTag(this);
+        }
+
+        void bind(AppEntry entry, boolean first, boolean last) {
+            row.setBackground(UiDrawables.groupedRowBackground(palette.secondarySystemGroupedBackground,
+                    palette.rowHighlight, first ? r : 0f, last ? r : 0f));
+            sep.setVisibility(last ? View.GONE : View.VISIBLE);
+            identity.bind(entry);
+            boolean custom = prefsStore.hasAppOverride(entry.packageName);
+            tagTv.setText(custom ? getString(R.string.custom) : entry.supportsPip ? getString(R.string.native_tag) : entry.isKnownMedia ? getString(R.string.media) : getString(R.string.other));
+            tagTv.setTextColor(custom ? palette.systemBlue : palette.secondaryLabel);
+            tagTv.setTypeface(custom ? palette.fontSemibold : palette.fontRegular);
+            tagTv.setBackground(custom ? UiDrawables.roundRect(palette.tagBlueBg, palette.dpF(15f), 0, 0) : null);
+            String pkg = entry.packageName;
+            Drawable cached = iconCache.get(pkg);
+            if (cached != null && cached == iconView.getDrawable() && pkg.equals(iconView.getTag())) return;
+            iconView.setTag(pkg);
+            iconView.setImageDrawable(cached);
+            if (cached != null || executor.isShutdown()) return;
+            executor.execute(() -> {
+                try {
+                    Drawable loaded = pm.getApplicationIcon(pkg);
+                    iconCache.put(pkg, loaded);
+                    mainHandler.post(() -> {
+                        if (!isDestroyed() && pkg.equals(iconView.getTag())) iconView.setImageDrawable(loaded);
+                    });
+                } catch (PackageManager.NameNotFoundException removed) {
+                    // The app was uninstalled between enumeration and binding.
+                }
+            });
         }
     }
 }

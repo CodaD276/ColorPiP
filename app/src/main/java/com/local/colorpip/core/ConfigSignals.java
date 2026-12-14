@@ -14,8 +14,16 @@ public final class ConfigSignals {
     private ConfigSignals() {}
 
     public static void register(Context context, BroadcastReceiver receiver, boolean diagnostics) {
+        register(context, receiver, diagnostics ? PipConstants.ACTION_DIAG_PING : null);
+    }
+
+    public static void register(Context context, BroadcastReceiver receiver, String probeAction) {
         IntentFilter filter = new IntentFilter(PipConstants.ACTION_CONFIG_CHANGED);
-        if (diagnostics) filter.addAction(PipConstants.ACTION_DIAG_PING);
+        if (probeAction != null) filter.addAction(probeAction);
+        registerProtected(context, receiver, filter);
+    }
+
+    static void registerProtected(Context context, BroadcastReceiver receiver, IntentFilter filter) {
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(receiver, filter, PipConstants.CONFIG_PERMISSION, null, Context.RECEIVER_EXPORTED);
         } else {
@@ -38,6 +46,10 @@ public final class ConfigSignals {
 
     public static void ping(Context context, BroadcastReceiver result, Handler handler) {
         Intent ping = new Intent(PipConstants.ACTION_DIAG_PING).setPackage(PipConstants.SYSTEMUI_PACKAGE);
+        ordered(context, ping, result, handler);
+    }
+
+    static void ordered(Context context, Intent ping, BroadcastReceiver result, Handler handler) {
         if (Build.VERSION.SDK_INT >= 34) {
             context.sendOrderedBroadcast(ping, null, BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle(),
                     result, handler, Activity.RESULT_CANCELED, null, null);

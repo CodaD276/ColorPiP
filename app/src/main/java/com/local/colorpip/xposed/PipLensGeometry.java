@@ -38,6 +38,14 @@ final class PipLensGeometry {
             + "vec3 limit=mix(body,1.-body,step(vec3(0.),delta))/max(abs(delta),vec3(.00001));"
             + "return body+delta*clamp(min(limit.r,min(limit.g,limit.b)),0.,1.);}";
 
+    // SDR identity. Scale channels together above reference white so the edge
+    // formula never subtracts a negative headroom on an extended-range surface.
+    static String workingColor(boolean androidShader) {
+        String source = "vec3 lensRGB(vec3 c){c=max(c,vec3(0.));"
+                + "return c/max(1.,max(c.r,max(c.g,c.b)));}";
+        return androidShader ? source.replace("vec","float") : source;
+    }
+
     static String colorShader(boolean androidShader) {
         String source = LENS_MAP + EDGE_COLOR;
         return androidShader ? source.replace("vec", "float") : source;

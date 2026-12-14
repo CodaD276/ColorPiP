@@ -113,6 +113,9 @@ def verify_icons(resources):
     expected = (PROJECT_DIR / "stable-resource-ids.txt").read_text(encoding="utf-8")
     linked = {name: value for value, name in re.findall(r"resource (0x\w+) drawable/(\w+)", resources)}
     pins = re.findall(r"drawable/(\w+) = (0x\w+)", expected)
+    missing = {name for name in linked if name.startswith("ic_ios_")} - set(dict(pins))
+    if missing:
+        _fail("Unpinned iOS menu icons: " + ", ".join(sorted(missing)))
     if not pins or any(linked.get(name) != value for name, value in pins):
         _fail("A pinned RemoteAction drawable is missing or has a different resource ID.")
     print(f"Verified: {len(pins)} stable drawable IDs.")
@@ -257,7 +260,8 @@ def main():
 
     with zipfile.ZipFile(unsigned_unaligned, "a") as zf:
         zf.write(classes_dex, "classes.dex", compress_type=zipfile.ZIP_STORED)
-        zf.write(PROJECT_DIR / "LICENSE", "assets/LICENSE", compress_type=zipfile.ZIP_DEFLATED)
+        for notice in ("LICENSE", "NOTICE"):
+            zf.write(PROJECT_DIR / notice, "assets/" + notice, compress_type=zipfile.ZIP_DEFLATED)
 
     unsigned_aligned = BUILD_DIR / "unsigned-aligned.apk"
     run_cmd([zipalign, "-f", "-p", "4", unsigned_unaligned, unsigned_aligned], env)

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="spring_labels">
+        <item>@string/spring_ios</item>
+        <item>@string/spring_snap</item>
+        <item>@string/spring_soft</item>
+        <item>@string/spring_default</item>
+    </string-array>
+    <string-array name="menu_style_labels">
+        <item>@string/default_layout</item>
+        <item>@string/ios_layout</item>
+    </string-array>
+    <string-array name="ios_render_labels">
+        <item>@string/prefer_quality</item>
+        <item>@string/prefer_speed</item>
+    </string-array>
+    <string-array name="appearance_labels">
+        <item>@string/system_default</item>
+        <item>@string/light</item>
+        <item>@string/dark</item>
+    </string-array>
+    <string-array name="double_tap_labels">
+        <item>@string/toggle_bounds</item>
+        <item>@string/play_pause</item>
+        <item>@string/native_action</item>
+    </string-array>
+    <string-array name="sample_danmaku">
+        <item>@string/sample_one</item>
+        <item>@string/sample_two</item>
+        <item>@string/sample_three</item>
+        <item>@string/sample_four</item>
+        <item>@string/sample_five</item>
+    </string-array>
+    <string-array name="danmaku_area_labels">
+        <item>@string/area_full</item>
+        <item>@string/area_third</item>
+        <item>@string/area_half</item>
+    </string-array>
+    <string-array name="names">
+        <item>@string/object_window</item>
+        <item>@string/object_close</item>
+        <item>@string/object_expand</item>
+        <item>@string/object_back</item>
+        <item>@string/object_play</item>
+        <item>@string/object_forward</item>
+        <item>@string/object_timeline</item>
+    </string-array>
+    <string-array name="labels">
+        <item>@string/home</item>
+        <item>@string/apps</item>
+        <item>@string/settings</item>
+    </string-array>
+</resources>

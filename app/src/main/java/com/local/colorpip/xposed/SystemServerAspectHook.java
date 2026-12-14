@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.BroadcastReceiver;
 import android.content.Intent;
 import com.local.colorpip.core.ConfigSignals;
+import com.local.colorpip.core.ProcessProbe;
 import java.util.ArrayList;
 import android.content.pm.ActivityInfo;
 import android.os.IBinder;
@@ -82,6 +83,7 @@ public final class SystemServerAspectHook {
     private SystemServerAspectHook() {}
 
     public static void install(ClassLoader cl) {
+        PipReturn.install(cl);
         try {
             prefs = new XSharedPreferences(PipConstants.MODULE_PACKAGE, PipConstants.PREFS_NAME);
         } catch (Throwable ignored) {}
@@ -97,8 +99,8 @@ public final class SystemServerAspectHook {
         } else {
             XposedBridge.log(TAG + "ActivityRecord class not found");
         }
-        hookActivityClientController(cl);
-        hookAspectRatioValidation(cl);
+        boolean entrypoints = hookActivityClientController(cl);
+        hookAspectRatioValidation(cl, entrypoints && forTokenLockedMethod != null);
     }
 
     private static boolean isPrefsReadable() {
@@ -175,13 +177,13 @@ public final class SystemServerAspectHook {
     /**
      * Hook B: Public AIDL Binder entrypoints on ActivityClientController are never inlined into callers.
      */
-    private static void hookActivityClientController(ClassLoader cl) {
+    private static boolean hookActivityClientController(ClassLoader cl) {
         try {
             Class<?> accCls = XposedHelpers.findClassIfExists(
                     "com.android.server.wm.ActivityClientController", cl);
             if (accCls == null) {
                 XposedBridge.log(TAG + "ActivityClientController class not found");
-                return;
+                return false;
             }
             XC_MethodHook request = new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
@@ -197,12 +199,21 @@ public final class SystemServerAspectHook {
                     ASPECT_REQUEST.remove();
                 }
             };
-            XposedBridge.hookAllMethods(accCls, "enterPictureInPictureMode", request);
-            XposedBridge.hookAllMethods(accCls, "setPictureInPictureParams", request);
-            XposedBridge.log(TAG + "Hooked ActivityClientController PiP entrypoints");
+            boolean enter = attached(XposedBridge.hookAllMethods(accCls, "enterPictureInPictureMode", request));
+            boolean params = attached(XposedBridge.hookAllMethods(accCls, "setPictureInPictureParams", request));
+            if (enter && params) XposedBridge.log(TAG + "Hooked ActivityClientController PiP entrypoints");
+            return enter && params;
         } catch (Throwable t) {
             XposedBridge.log(TAG + "hookActivityClientController error: " + t);
+            return false;
         }
+    }
+
+    private static boolean attached(Set<XC_MethodHook.Unhook> handles) {
+        // hookAllMethods can return a nonempty set containing a failed null handle.
+        if (handles.isEmpty()) return false;
+        for (XC_MethodHook.Unhook handle : handles) if (handle == null) return false;
+        return true;
     }
 
     private static boolean isDiagProbeToken(Object[] args) {
@@ -354,26 +365,23 @@ public final class SystemServerAspectHook {
         if (pkg == null || clsName == null) {
             return false;
         }
-        boolean fallback = PipConstants.defaultFallbackPip(pkg);
-        if (prefs != null && prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false)) {
-            fallback = prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_FALLBACK_PIP), fallback);
-        }
-        return fallback && PipConstants.isPlayerActivityName(clsName.substring(clsName.lastIndexOf('.') + 1));
+        return PipConfig.fallbackEnabled(prefs, pkg) && PipConstants.isPlayerActivityName(clsName.substring(clsName.lastIndexOf('.') + 1));
     }
 
-    private static void hookAspectRatioValidation(ClassLoader cl) {
+    private static void hookAspectRatioValidation(ClassLoader cl, boolean ready) {
         try {
             Class<?> atms = XposedHelpers.findClassIfExists(
                     "com.android.server.wm.ActivityTaskManagerService", cl);
             if (atms == null) {
                 return;
             }
-            XposedBridge.hookAllMethods(atms, "systemReady", new XC_MethodHook() {
+            XC_MethodHook registerSignals = new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     Context context = (Context) XposedHelpers.getObjectField(param.thisObject, "mContext");
                     Object lock = XposedHelpers.getObjectField(param.thisObject, "mGlobalLock");
                     ConfigSignals.register(context, new BroadcastReceiver() {
                         @Override public void onReceive(Context ctx, Intent intent) {
+                            if (ProcessProbe.respond(this, intent, ready)) return;
                             if (!ConfigSignals.trusted(this)) return;
                             reloadPrefs(true);
                             synchronized (lock) {
@@ -382,9 +390,15 @@ public final class SystemServerAspectHook {
                                 for (Object record : records) syncActivityRecordPipFlag(record, false);
                             }
                         }
-                    }, false);
+                    }, ProcessProbe.ACTION);
                 }
-            });
+            };
+            // A missing method returns an empty set, not an exception. Register
+            // exactly once, including on builds exposing both lifecycle names.
+            if (XposedBridge.hookAllMethods(atms, "onSystemReady", registerSignals).isEmpty()
+                    && XposedBridge.hookAllMethods(atms, "systemReady", registerSignals).isEmpty()) {
+                XposedBridge.log(TAG + "No task manager ready callback");
+            }
             XposedBridge.hookAllMethods(atms, "isValidPictureInPictureAspectRatio", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {

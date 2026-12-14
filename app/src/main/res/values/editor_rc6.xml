@@ -1,0 +1,31 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="editor_layout">"Layout"</string>
+  <string name="editor_save_to">"Save to"</string>
+  <string name="editor_save_app">"Save for app"</string>
+  <string name="editor_save_global">"Save globally"</string>
+  <string name="editor_save_global_note">"Applies to apps following the global layout"</string>
+  <string name="editor_save_one">"Save to one app"</string>
+  <string name="editor_save_one_note">"Only edited layout values will be applied. Other app settings stay unchanged."</string>
+  <string name="editor_save_limits">"Minimum and maximum sizes are global settings."</string>
+  <string name="editor_save_bounds">"Saved global limits apply. These limits stay global and your global draft will be kept."</string>
+  <string name="editor_save_global_untouched">"Your global layout and other apps stay unchanged."</string>
+  <string name="editor_save_target">"Save for %1$s"</string>
+  <string name="editor_search">"Search name or package"</string>
+  <string name="editor_next">"Show more"</string>
+  <string name="editor_none">"No apps found"</string>
+  <string name="editor_size_range">"Size range"</string>
+  <string name="editor_replay">"Replay"</string>
+  <string name="editor_discard">"Discard or save draft"</string>
+  <string name="editor_linked">"Also adjusted %1$s"</string>
+  <string name="editor_reset">"Reset"</string>
+  <string name="editor_system">"System"</string>
+  <string name="editor_reset_confirm">"Reset %1$s?"</string>
+  <string name="editor_reset_action">"Reset parameters"</string>
+  <string name="editor_scope_fmt">"%1$s · %2$s"</string>
+  <string name="editor_expand">"Expand layout panel"</string>
+  <string name="editor_collapse">"Collapse layout panel"</string>
+  <string name="editor_custom_layout">"Custom layout"</string>
+  <string name="editor_custom_ready">"Saved layout for %1$s. Global settings are unchanged."</string>
+  <string name="editor_pending">"You have unsaved layout changes."</string>
+</resources>

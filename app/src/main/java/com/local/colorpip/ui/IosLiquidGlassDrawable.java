@@ -23,6 +23,7 @@ public final class IosLiquidGlassDrawable extends Drawable {
 
     public static final int SHAPE_CIRCLE = 0;
     public static final int SHAPE_PILL = 1;
+    public static final float GLASS_ROUNDNESS = .5f;
 
     private final int shapeType;
     private final boolean thinReference;
@@ -237,7 +238,7 @@ public final class IosLiquidGlassDrawable extends Drawable {
     /** The same silhouette is used for the painted material, touch animation and video lens. */
     public float glassCornerRadius() {
         Rect b = getBounds();
-        return Math.min(b.width(), b.height()) * .5f;
+        return Math.min(b.width(), b.height()) * GLASS_ROUNDNESS;
     }
 
     @Override

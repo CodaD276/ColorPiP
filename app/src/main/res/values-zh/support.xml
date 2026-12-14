@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="language_entry">"Language"</string>
+    <string name="language_system">"跟随系统"</string>
+    <string name="bili_special">"特殊适配"</string>
+    <string name="bili_details">"适配说明"</string>
+    <string name="bili_info">"哔哩哔哩适配说明"</string>
+    <string name="bili_read">"查看%1$s的适配说明"</string>
+    <string name="bili_domestic">"国内版"</string>
+    <string name="bili_international">"国际版"</string>
+    <string name="bili_hd">"HD 版"</string>
+    <string name="bili_version">"%1$s · %2$s"</string>
+    <string name="bili_unknown_version">"版本未知"</string>
+    <string name="bili_supported">"基础播放已适配"</string>
+    <string name="bili_checked">"接口匹配，播放待验证"</string>
+    <string name="bili_changed">"部分功能待确认"</string>
+    <string name="bili_unverified">"尚未核验"</string>
+    <string name="bili_different">"其他构建有记录"</string>
+    <string name="bili_limited">"基础适配"</string>
+    <string name="bili_summary">"本版改善了播放与暂停时玻璃控件的显示稳定性，并提升了不同播放模式下的小窗兼容性。"</string>
+    <string name="bili_confirmed">"当前版本已适配小窗基础播放。部分功能受系统、播放器和视频格式影响，无法保证在所有场景下均可用。"</string>
+    <string name="bili_match_note">"主要播放接口匹配，尚未完成实际播放验证，无法保证全部功能可用。"</string>
+    <string name="bili_changed_note">"此版本的播放器接口存在差异，小窗画面、控件效果或字幕布局可能受影响，暂不保证完整适配。"</string>
+    <string name="bili_unknown_note">"当前版本尚未核验，暂不保证兼容。仍可使用现有设置。"</string>
+    <string name="bili_build_note">"目前仅有同版本其他安装包的适配记录，无法确认当前安装包的兼容性。"</string>
+    <string name="bili_basic_note">"仅提供基础适配，实际可用功能取决于客户端和系统。"</string>
+    <string name="bili_scope">"适配范围"</string>
+    <string name="bili_scope_main">"支持系统画中画接管、播放控制、玻璃效果、字幕与弹幕布局，以及完播后收起小窗。"</string>
+    <string name="bili_scope_other">"支持系统画中画和可用的媒体控制。国内版专用的字幕排版、播放器内玻璃效果和完播检测不适用于此客户端。"</string>
+    <string name="bili_records">"版本适配情况"</string>
+    <string name="bili_morediff">"其他已核查版本"</string>
+    <string name="bili_less">"收起版本列表"</string>
+    <string name="bili_feedback">"如遇使用问题，请向作者提供 ColorPiP 和哔哩哔哩的版本号，注明使用的是国内版、国际版或 HD 版，并简述问题及复现步骤。"</string>
+    <string name="bili_copy">"复制版本信息"</string>
+    <string name="bili_report">"ColorPiP %1$s\n哔哩哔哩 %2$s（%3$s）"</string>
+    <string name="bili_scope_unknown">"目标应用作用域未确认"</string>
+    <string name="bili_versions_intro">"同一版本在不同渠道的安装包可能存在差异。"</string>
+    <string name="bili_old_records">"部分接口存在差异"</string>
+    <string name="bili_version_link">"查看适配说明"</string>
+    <string name="bili_copied">"已复制版本信息"</string>
+    <string name="bili_features">"本版改进"</string>
+    <string name="permissions_ok">"权限正常"</string>
+</resources>

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="language_entry">"语言"</string>
+    <string name="language_system">"System default"</string>
+    <string name="bili_special">"Enhanced"</string>
+    <string name="bili_details">"Support"</string>
+    <string name="bili_info">"Bilibili support"</string>
+    <string name="bili_read">"View support details for %1$s"</string>
+    <string name="bili_domestic">"Mainland China"</string>
+    <string name="bili_international">"International"</string>
+    <string name="bili_hd">"HD"</string>
+    <string name="bili_version">"%1$s · %2$s"</string>
+    <string name="bili_unknown_version">"Unknown version"</string>
+    <string name="bili_supported">"Basic playback supported"</string>
+    <string name="bili_checked">"Playback unverified"</string>
+    <string name="bili_changed">"Player changes"</string>
+    <string name="bili_unverified">"Not yet verified"</string>
+    <string name="bili_different">"Different build on file"</string>
+    <string name="bili_limited">"Basic support"</string>
+    <string name="bili_summary">"This update improves the stability of glass controls during play and pause and makes PiP more reliable across playback modes."</string>
+    <string name="bili_confirmed">"Basic PiP playback is supported for this build. Some features may vary by system, player and video format."</string>
+    <string name="bili_match_note">"The main player interfaces match. Playback has not been verified, so some features may be unavailable."</string>
+    <string name="bili_changed_note">"Player changes may affect PiP video, controls or subtitle layout. Full support has not been confirmed."</string>
+    <string name="bili_unknown_note">"This version has not been verified. You can keep your settings, but compatibility is uncertain."</string>
+    <string name="bili_build_note">"Records cover a different build of this version. Support for the installed build is unconfirmed."</string>
+    <string name="bili_basic_note">"Basic support only. Features depend on the app and device."</string>
+    <string name="bili_scope">"Supported features"</string>
+    <string name="bili_scope_main">"System PiP, playback controls, glass effects, subtitles, scrolling comments and closing PiP when playback ends."</string>
+    <string name="bili_scope_other">"System PiP and available media controls. Custom subtitle layout, in-player glass and player-specific end detection are limited to the mainland client."</string>
+    <string name="bili_records">"Version support"</string>
+    <string name="bili_morediff">"Other versions checked"</string>
+    <string name="bili_less">"Show fewer versions"</string>
+    <string name="bili_feedback">"When contacting the author, include both app versions, specify the Bilibili edition (mainland China, international or HD) and describe how to reproduce the issue."</string>
+    <string name="bili_copy">"Copy version details"</string>
+    <string name="bili_report">"ColorPiP %1$s\nBilibili %2$s (build %3$s)"</string>
+    <string name="bili_scope_unknown">"Target app scope unknown"</string>
+    <string name="bili_versions_intro">"Builds from different distribution channels may vary."</string>
+    <string name="bili_old_records">"Some interfaces differ"</string>
+    <string name="bili_version_link">"View compatibility"</string>
+    <string name="bili_copied">"Version details copied"</string>
+    <string name="bili_features">"What changed"</string>
+    <string name="permissions_ok">"Permissions OK"</string>
+</resources>

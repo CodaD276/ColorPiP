@@ -1,0 +1,31 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="editor_layout">"布局参数"</string>
+  <string name="editor_save_to">"保存到"</string>
+  <string name="editor_save_app">"保存到本应用"</string>
+  <string name="editor_save_global">"保存到全局"</string>
+  <string name="editor_save_global_note">"影响跟随全局布局的应用"</string>
+  <string name="editor_save_one">"仅保存给一个应用"</string>
+  <string name="editor_save_one_note">"只更新改过的布局参数，保留应用的其他设置。"</string>
+  <string name="editor_save_limits">"最小、最大宽度属于全局设置。"</string>
+  <string name="editor_save_bounds">"使用已保存的全局宽度范围。范围本身不会写入应用，你的全局草稿将保留。"</string>
+  <string name="editor_save_global_untouched">"全局配置和其他应用的布局保持不变。"</string>
+  <string name="editor_save_target">"仅保存给 %1$s"</string>
+  <string name="editor_search">"搜索应用或包名"</string>
+  <string name="editor_next">"显示更多"</string>
+  <string name="editor_none">"没有可选应用"</string>
+  <string name="editor_size_range">"尺寸范围"</string>
+  <string name="editor_replay">"重新试用"</string>
+  <string name="editor_discard">"放弃或保存草稿"</string>
+  <string name="editor_linked">"同步调整了%1$s"</string>
+  <string name="editor_reset">"重置"</string>
+  <string name="editor_system">"系统"</string>
+  <string name="editor_reset_confirm">"重置%1$s？"</string>
+  <string name="editor_reset_action">"重置当前参数"</string>
+  <string name="editor_scope_fmt">"%1$s · %2$s"</string>
+  <string name="editor_expand">"展开参数面板"</string>
+  <string name="editor_collapse">"收起参数面板"</string>
+  <string name="editor_custom_layout">"独立布局"</string>
+  <string name="editor_custom_ready">"已保存 %1$s 的布局，全局配置未变"</string>
+  <string name="editor_pending">"当前有未保存的布局改动。"</string>
+</resources>

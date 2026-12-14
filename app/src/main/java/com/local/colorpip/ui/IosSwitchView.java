@@ -1,5 +1,7 @@
 package com.local.colorpip.ui;
 
+import com.local.colorpip.R;
+
 import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.content.Context;
@@ -31,7 +33,6 @@ public final class IosSwitchView extends View {
     public IosSwitchView(Context context, ThemePalette palette) {
         super(context);
         this.palette = palette;
-        setLayerType(LAYER_TYPE_SOFTWARE, null);
         knobPaint.setColor(Color.WHITE);
         knobPaint.setShadowLayer(palette.dpF(2.5f), 0f, palette.dpF(1.2f), 0x33000000);
         setClickable(true);
@@ -48,6 +49,14 @@ public final class IosSwitchView extends View {
         this.listener = listener;
     }
 
+    @Override public CharSequence getAccessibilityClassName() { return android.widget.Switch.class.getName(); }
+
+    @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(info);
+        info.setCheckable(true);
+        info.setChecked(checked);
+    }
+
     public boolean isChecked() {
         return checked;
     }
@@ -61,6 +70,7 @@ public final class IosSwitchView extends View {
             return;
         }
         this.checked = checked;
+        setStateDescription(checked ? getContext().getString(R.string.on_state) : getContext().getString(R.string.off_state));
         if (animator != null) {
             animator.cancel();
         }
@@ -94,7 +104,7 @@ public final class IosSwitchView extends View {
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        setMeasuredDimension(palette.dp(51), palette.dp(31));
+        setMeasuredDimension(palette.unit(11.6f), palette.unit(6.9f));
     }
 
     @Override
@@ -110,7 +120,7 @@ public final class IosSwitchView extends View {
         trackRect.set(0f, 0f, w, h);
         canvas.drawRoundRect(trackRect, radius, radius, trackPaint);
 
-        float margin = palette.dpF(2f);
+        float margin = palette.unit(.52f);
         float knobRadius = (h - margin * 2f) / 2f;
         float minCx = margin + knobRadius;
         float maxCx = w - margin - knobRadius;

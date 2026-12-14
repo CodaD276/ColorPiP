@@ -10,3 +10,7 @@ com.local.colorpip:drawable/ic_ios_fwd_5 = 0x7f020012
 com.local.colorpip:drawable/ic_ios_pause = 0x7f020013
 com.local.colorpip:drawable/ic_ios_pip_exit = 0x7f020014
 com.local.colorpip:drawable/ic_ios_play = 0x7f020015
+com.local.colorpip:drawable/ic_ios_back = 0x7f020033
+com.local.colorpip:drawable/ic_ios_fwd = 0x7f020034
+com.local.colorpip:drawable/legacy_pip_back = 0x7f020016
+com.local.colorpip:drawable/legacy_pip_fwd = 0x7f020017

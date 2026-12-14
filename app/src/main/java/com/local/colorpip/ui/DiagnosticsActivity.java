@@ -1,17 +1,16 @@
 package com.local.colorpip.ui;
 
-import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.AppOpsManager;
 import android.app.PictureInPictureParams;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -29,19 +28,22 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.local.colorpip.R;
+import com.local.colorpip.core.ControlSource;
 import com.local.colorpip.core.DiagLogBuffer;
 import com.local.colorpip.core.ModuleStatus;
 import com.local.colorpip.core.PipConfig;
 import com.local.colorpip.core.PipConstants;
+import com.local.colorpip.core.ProcessProbe;
 import com.local.colorpip.core.ConfigSignals;
-import com.local.colorpip.core.PrefsStore;
 import com.local.colorpip.core.ShellRepairHelper;
+import com.local.colorpip.core.PrefsStore;
 
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -51,7 +53,9 @@ import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -63,14 +67,29 @@ import java.util.concurrent.Executors;
  */
 public class DiagnosticsActivity extends AppearanceActivity {
 
+    private static final String EXTRA_PAGE = "diagnostics_page";
+    private static final String CONTROLS = "controls";
+    private static final String FEEDBACK = "feedback";
+
+    static void openControls(Context host) {
+        host.startActivity(new Intent(host, DiagnosticsActivity.class).putExtra(EXTRA_PAGE, CONTROLS));
+    }
+
+    static void openFeedback(Context host) {
+        host.startActivity(new Intent(host, DiagnosticsActivity.class).putExtra(EXTRA_PAGE, FEEDBACK));
+    }
+
     static final long PING_TIMEOUT_MS = 1500L;
+    static final long SCAN_TIMEOUT_MS = 2500L;
     private static final int REQ_EXPORT_LOG = 4001;
 
-    private static final class DiagReport {
+    static final class DiagReport {
         boolean selfHook;
         boolean worldReadable;
         boolean sysServerLiveProbe;
         boolean sysServerLogActive;
+        SystemUiStatus systemUi = SystemUiStatus.OFFLINE;
+        String optics;
         boolean sysUiAlive;
         int sysUiVersionCode;
         String sysUiVersionName = "";
@@ -80,18 +99,66 @@ public class DiagnosticsActivity extends AppearanceActivity {
         boolean sysUiG2Ready;
         String lspFilteredLogs = "";
         final List<AppDiagItem> appItems = new ArrayList<>();
+        final LinkedHashMap<String, ProcessProbe.Reply> processes = new LinkedHashMap<>();
+        int appLookupError, systemError;
+
+        ControlSource controls = ControlSource.UNKNOWN;
+
+        int systemLabel() {
+            return systemError == 0 ? systemUi.label : systemError;
+        }
+
+        // Deliberately independent of the full report, package masking and arbitrary log text.
+        String feedback() {
+            String version = sysUiAlive && sysUiVersionName.matches("[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}(-rc\\.[0-9]{1,3})?")
+                    ? sysUiVersionName : "?";
+            String code = sysUiAlive && sysUiVersionCode > 0 ? Integer.toString(sysUiVersionCode) : "?";
+            return "ColorPiP " + PipConstants.MODULE_VERSION_NAME + " (" + PipConstants.MODULE_VERSION_CODE + ")"
+                    + "\nAndroid API " + Build.VERSION.SDK_INT
+                    + "\nSystemUI " + version + " (" + code + ") · " + systemUi.name()
+                    + "\nFramework " + (sysServerLiveProbe ? "PROBE_OK" : sysServerLogActive ? "HISTORY" : "UNKNOWN")
+                    + "\nControls " + controls.name();
+        }
+
+        void readSystemUi(boolean success, Bundle extras) {
+            systemUi = SystemUiStatus.from(success, extras);
+            sysUiAlive = systemUi != SystemUiStatus.OFFLINE;
+            controls = sysUiAlive ? ControlSource.parse(extras.getString(ControlSource.KEY)) : ControlSource.UNKNOWN;
+            if (!sysUiAlive) {
+                sysUiVersionName = sysUiShellRuntime = "";
+                sysUiVersionCode = 0;
+                optics = null;
+                sysUiShellSupported = sysUiPrefsReadable = sysUiG2Ready = false;
+                return;
+            }
+            optics = extras.getString("optics_status");
+            sysUiVersionCode = extras.getInt("version_code", 0);
+            sysUiVersionName = extras.getString("version_name", "").trim();
+            sysUiPrefsReadable = extras.getBoolean("prefs_readable", false);
+            sysUiShellSupported = extras.getBoolean("shell_supported", extras.getBoolean("pip2_ready"));
+            sysUiShellRuntime = extras.getString("shell_runtime", "");
+            sysUiG2Ready = extras.getBoolean("g2_ready", false);
+        }
     }
 
-    private static final class AppDiagItem {
+    static final class AppDiagItem {
         final String pkg;
         final String label;
         final boolean installed;
-        final boolean pipAllowed;
+        final Boolean pipAllowed;
         final boolean overridden;
         final boolean fallbackPip;
+        final BiliCompatibility support;
 
-        AppDiagItem(String pkg, String label, boolean installed, boolean pipAllowed,
-                boolean overridden, boolean fallbackPip) {
+        boolean isPlayerTarget() {
+            return installed && (PipConstants.isBiliFamilyPackage(pkg) || overridden)
+                    && !DiagnosticEvidence.FRAMEWORK.equals(pkg) && !DiagnosticEvidence.LAUNCHER.equals(pkg)
+                    && !PipConstants.SYSTEMUI_PACKAGE.equals(pkg) && !PipConstants.MODULE_PACKAGE.equals(pkg);
+        }
+
+        AppDiagItem(String pkg, String label, boolean installed, Boolean pipAllowed,
+                boolean overridden, boolean fallbackPip, BiliCompatibility support) {
+            this.support = support;
             this.pkg = pkg;
             this.label = label;
             this.installed = installed;
@@ -114,13 +181,12 @@ public class DiagnosticsActivity extends AppearanceActivity {
     private ScrollView scrollView;
     private LinearLayout bodyLayout;
 
-    // Summary banner views
-    private View summaryDotView;
-    private TextView summaryTitleView;
-    private TextView summarySubtitleView;
-
-    // 4-Layer topology container
-    private LinearLayout topologyContainer;
+    private LinearLayout summaryCard, versionComparison, versionPair, evidenceCard, repairs;
+    private OrbitView summaryRing;
+    private TextView summaryTitleView, summarySubtitleView, versionReason, recheck;
+    private DiagnosticRoute topologyContainer;
+    private Runnable loadRepairs;
+    private String pendingPage;
 
     // Log preview
     private TextView logPreviewTv;
@@ -134,15 +200,57 @@ public class DiagnosticsActivity extends AppearanceActivity {
         palette = ThemePalette.of(this);
         pm = getPackageManager();
 
+        pendingPage = savedInstanceState == null ? getIntent().getStringExtra(EXTRA_PAGE)
+                : savedInstanceState.getString(EXTRA_PAGE);
         buildUi();
         configureEdgeToEdge();
+    }
+
+    // Returning directly from a player is an opportunity to query it before
+    // background freezing. Do not wake players, poll, or rescan on dialog focus.
+    @Override protected void onStart() {
+        super.onStart();
         runDiagnosticsAsync();
+    }
+
+    @Override protected void onStop() {
+        activeScan = null;
+        scanning = false;
+        super.onStop();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString(EXTRA_PAGE, pendingPage);
+    }
+
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        resumed = true;
+        if (!scanning) openPendingPage();
+    }
+
+    private void openPendingPage() {
+        if (pendingPage == null || !resumed) return;
+        String target = pendingPage;
+        pendingPage = null;
+        if (CONTROLS.equals(target)) showControls(currentReport);
+        else if (FEEDBACK.equals(target)) previewFeedback(currentReport);
+    }
+
+    private boolean resumed;
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
     }
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
+        activeScan = null;
+        mainHandler.removeCallbacksAndMessages(null);
         executor.shutdownNow();
+        super.onDestroy();
     }
 
     @Override
@@ -155,10 +263,10 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 if (os != null) {
                     os.write(reportText.getBytes(StandardCharsets.UTF_8));
                     os.flush();
-                    Toast.makeText(this, "已保存诊断日志", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, getString(R.string.diagnostic_saved), Toast.LENGTH_SHORT).show();
                 }
             } catch (Throwable t) {
-                Toast.makeText(this, "保存失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, getString(R.string.save_failure) + t.getMessage(), Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -181,78 +289,153 @@ public class DiagnosticsActivity extends AppearanceActivity {
         }
     }
 
-    private void buildUi() {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(palette.systemGroupedBackground);
+    private LinearLayout.LayoutParams margins(int gap) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(palette.unit(4), palette.dp(gap), palette.unit(4), 0);
+        return lp;
+    }
 
+    private TextView title() {
+        TextView title = StudioChrome.label(this, palette, getString(R.string.diag_title), 20, palette.label);
+        title.setTypeface(palette.fontSheet);
+        title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        title.setPadding(palette.unit(5), 0, palette.dp(64), 0);
+        title.setAutoSizeTextTypeUniformWithConfiguration(palette.dp(13), palette.dp(21),
+                1, TypedValue.COMPLEX_UNIT_PX);
+        return title;
+    }
+
+    private TextView caption(int sp, int color) {
+        TextView view = new TextView(this);
+        view.setTextSize(sp);
+        view.setTypeface(palette.fontRegular);
+        view.setTextColor(color);
+        return view;
+    }
+
+    private void disclosure(int label, View content, Runnable onExpand) {
+        TextView button = caption(14, palette.label);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setTypeface(palette.fontMedium);
+        button.setMinimumHeight(palette.dp(50));
+        button.setPadding(palette.dp(16), palette.dp(10), palette.dp(16), palette.dp(10));
+        button.setBackground(UiDrawables.roundRect(palette.secondarySystemGroupedBackground, palette.dp(18), 0, 0));
+        button.setText(label);
+        button.setCompoundDrawablePadding(palette.dp(8));
+        Runnable update = () -> {
+            boolean expanded = content.getVisibility() == View.VISIBLE;
+            button.setCompoundDrawablesRelative(null, null, StudioChrome.icon(this, palette,
+                    expanded ? R.drawable.ic_cp_collapse : R.drawable.ic_cp_down, 17, palette.secondaryLabel), null);
+            button.setContentDescription(getString(expanded ? R.string.diag_collapse : R.string.diag_expand, getString(label)));
+        };
+        content.setVisibility(View.GONE);
+        update.run();
+        button.setOnClickListener(v -> {
+            boolean show = content.getVisibility() == View.GONE;
+            if (show && onExpand != null) onExpand.run();
+            content.setVisibility(show ? View.VISIBLE : View.GONE);
+            update.run();
+        });
+        bodyLayout.addView(button, margins(12));
+        bodyLayout.addView(content, margins(8));
+    }
+
+    private void buildUi() {
+        FrostFrame root = new FrostFrame(this);
+        StudioChrome.addSky(root, palette);
         scrollView = new ScrollView(this);
         scrollView.setClipToPadding(false);
-        scrollView.setBackgroundColor(palette.systemGroupedBackground);
+        scrollView.setBackgroundColor(palette.sheetBackground);
 
         bodyLayout = new LinearLayout(this);
         bodyLayout.setOrientation(LinearLayout.VERTICAL);
+        bodyLayout.addView(new android.widget.Space(this), new LinearLayout.LayoutParams(-1, palette.dp(56)));
 
-        TextView largeTitle = new TextView(this);
-        largeTitle.setText("诊断与修复中心");
-        largeTitle.setTextColor(palette.label);
-        largeTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f);
-        largeTitle.setTypeface(palette.fontBold);
-        largeTitle.setPadding(palette.dp(16), palette.dp(4), palette.dp(16), palette.dp(10));
-        bodyLayout.addView(largeTitle);
-
-        // Top Summary Card
-        LinearLayout summaryCard = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
-        LinearLayout sumRow = new LinearLayout(this);
-        sumRow.setOrientation(LinearLayout.VERTICAL);
-        sumRow.setPadding(palette.dp(16), palette.dp(14), palette.dp(16), palette.dp(14));
-
-        LinearLayout sumHead = new LinearLayout(this);
-        sumHead.setOrientation(LinearLayout.HORIZONTAL);
-        sumHead.setGravity(Gravity.CENTER_VERTICAL);
-
-        summaryDotView = new View(this);
-        summaryDotView.setBackground(UiDrawables.circle(palette.systemBlue));
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(palette.dp(10), palette.dp(10));
-        dlp.rightMargin = palette.dp(8);
-        sumHead.addView(summaryDotView, dlp);
-
-        summaryTitleView = new TextView(this);
-        summaryTitleView.setText("正在执行全链路握手检测…");
-        summaryTitleView.setTextColor(palette.label);
-        summaryTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_HEADLINE);
+        summaryCard = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
+        summaryCard.setOrientation(LinearLayout.HORIZONTAL);
+        summaryCard.setGravity(Gravity.CENTER_VERTICAL);
+        summaryCard.setPadding(palette.dp(16), palette.dp(15), palette.dp(16), palette.dp(15));
+        summaryRing = new OrbitView(this);
+        summaryRing.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        summaryCard.addView(summaryRing, new LinearLayout.LayoutParams(palette.dp(46), palette.dp(46)));
+        LinearLayout summaryLabels = new LinearLayout(this);
+        summaryLabels.setOrientation(LinearLayout.VERTICAL);
+        summaryTitleView = caption(17, palette.label);
         summaryTitleView.setTypeface(palette.fontSemibold);
-        sumHead.addView(summaryTitleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        sumRow.addView(sumHead);
+        summaryTitleView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        summarySubtitleView = caption(12, palette.secondaryLabel);
+        summaryLabels.addView(summaryTitleView);
+        summaryLabels.addView(summarySubtitleView);
+        LinearLayout.LayoutParams summaryParams = new LinearLayout.LayoutParams(0, -2, 1);
+        summaryParams.setMarginStart(palette.dp(14));
+        summaryCard.addView(summaryLabels, summaryParams);
+        bodyLayout.addView(summaryCard, margins(10));
 
-        summarySubtitleView = new TextView(this);
-        summarySubtitleView.setText(deviceEnvLine());
-        summarySubtitleView.setTextColor(palette.secondaryLabel);
-        summarySubtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_FOOTNOTE);
-        summarySubtitleView.setLineSpacing(palette.dpF(2f), 1.0f);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = palette.dp(6);
-        sumRow.addView(summarySubtitleView, slp);
-        summaryCard.addView(sumRow);
-        bodyLayout.addView(summaryCard);
+        evidenceCard = new LinearLayout(this);
+        evidenceCard.setOrientation(LinearLayout.VERTICAL);
+        bodyLayout.addView(evidenceCard, new LinearLayout.LayoutParams(-1, -2));
+        versionComparison = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
+        versionPair = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
+        evidenceCard.addView(versionComparison, margins(12));
+        evidenceCard.addView(versionPair, margins(12));
+        versionReason = caption(13, palette.secondaryLabel);
+        versionReason.setLineSpacing(palette.dpF(2), 1f);
+        versionReason.setPadding(palette.dp(6), 0, palette.dp(6), 0);
+        evidenceCard.addView(versionReason, margins(8));
 
-        // 4-Layer Topology Section
-        bodyLayout.addView(SettingRows.sectionHeader(this, palette, "全链路分层架构与状态", 16));
-        topologyContainer = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
-        bodyLayout.addView(topologyContainer);
-        bodyLayout.addView(SettingRows.sectionFooter(
-                this,
-                palette,
-                "全链路按「模块配置底座 → 系统框架授权 → SystemUI PiP2 接管 → 视频应用执行」上下游协同工作；任意一层异常均可点击对应层右侧按钮对症修复。"));
+        TextView details = caption(13, palette.secondaryLabel);
+        details.setText(R.string.active_versions);
+        details.setTypeface(palette.fontSemibold);
+        details.setMinimumHeight(palette.dp(44));
+        details.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        details.setPadding(palette.dp(6), 0, palette.dp(8), 0);
+        details.setCompoundDrawablesRelative(null, null, StudioChrome.icon(this, palette,
+                R.drawable.ic_cp_info, 16, palette.secondaryLabel), null);
+        details.setOnClickListener(v -> showVersions(currentReport));
+        evidenceCard.addView(details, margins(4));
+        topologyContainer = new DiagnosticRoute(this, palette);
+        evidenceCard.addView(topologyContainer, margins(0));
 
-        // Exportable Logs Section
-        bodyLayout.addView(SettingRows.sectionHeader(this, palette, "诊断日志与导出", 12));
+        LinearLayout check = new LinearLayout(this);
+        check.setGravity(Gravity.CENTER);
+        check.setMinimumHeight(palette.dp(50));
+        check.setPadding(palette.dp(12), palette.dp(10), palette.dp(12), palette.dp(10));
+        FacetDrawable.apply(check, palette, 18);
+        ImageView reset = new ImageView(this);
+        reset.setImageDrawable(StudioChrome.icon(this, palette, R.drawable.ic_cp_restore, 17, Color.WHITE));
+        check.addView(reset, new LinearLayout.LayoutParams(palette.dp(17), palette.dp(17)));
+        recheck = caption(15, Color.WHITE);
+        recheck.setText(R.string.recheck);
+        recheck.setTypeface(palette.fontSemibold);
+        recheck.setPaddingRelative(palette.dp(8), 0, 0, 0);
+        check.addView(recheck);
+        check.setOnClickListener(v -> {
+            if (!scanning) {
+                FacetDrawable.pulse(v);
+                runDiagnosticsAsync();
+            }
+        });
+        evidenceCard.addView(check, margins(14));
+        evidenceCard.addView(SettingRows.sectionFooter(this, palette, getString(R.string.diag_read_only)));
+        evidenceCard.addView(SettingRows.sectionHeader(this, palette, getString(R.string.diag_feedback), 8));
+        LinearLayout feedback = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
+        addActionRow(feedback, getString(R.string.source_controls), palette.label, v -> showControls(currentReport));
+        feedback.addView(SettingRows.insetSeparator(this, palette));
+        addActionRow(feedback, getString(R.string.feedback_preview), palette.label, v -> previewFeedback(currentReport));
+        feedback.addView(SettingRows.insetSeparator(this, palette));
+        addActionRow(feedback, getString(R.string.copy_safe), palette.systemBlue,
+                v -> copyText(currentReport.feedback(), R.string.safe_copied));
+        evidenceCard.addView(feedback);
+        evidenceCard.setVisibility(View.GONE);
+        repairs = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
+        disclosure(R.string.diag_repair, repairs, this::populateRepairs);
+
         LinearLayout logCard = SettingRows.makeCard(this, palette, palette.secondarySystemGroupedBackground);
         SettingRows.addSwitchRow(
                 logCard,
                 palette,
-                "导出时脱敏第三方应用包名",
-                "分享给他人或上传社区排查时自动隐藏个人已装视频应用名称",
+                getString(R.string.hide_packages),
+                getString(R.string.hide_packages_note),
                 sanitizePackages,
                 new SettingRows.BoolValueCallback() {
                     @Override
@@ -278,7 +461,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         logCard.addView(previewBox);
 
         logCard.addView(SettingRows.insetSeparator(this, palette));
-        addActionRow(logCard, "保存诊断日志文件 (.log)", palette.systemBlue, new View.OnClickListener() {
+        addActionRow(logCard, getString(R.string.save_report), palette.systemBlue, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -286,7 +469,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
             }
         });
         logCard.addView(SettingRows.insetSeparator(this, palette));
-        addActionRow(logCard, "通过系统面板分享报告", palette.systemBlue, new View.OnClickListener() {
+        addActionRow(logCard, getString(R.string.share_report), palette.systemBlue, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -294,14 +477,14 @@ public class DiagnosticsActivity extends AppearanceActivity {
             }
         });
         logCard.addView(SettingRows.insetSeparator(this, palette));
-        addActionRow(logCard, "一键复制完整诊断日志", palette.systemBlue, new View.OnClickListener() {
+        addActionRow(logCard, getString(R.string.copy_report), palette.systemBlue, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 copyDiagnosticReport();
             }
         });
-        bodyLayout.addView(logCard);
+        disclosure(R.string.diagnostic_export, logCard, null);
 
         scrollView.addView(bodyLayout, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -309,12 +492,14 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         buildCompactNavBar();
+        root.pin(scrollView, navBarContainer, palette.dp(15));
         root.addView(navBarContainer, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, palette.dp(44)));
+                ViewGroup.LayoutParams.MATCH_PARENT, palette.dp(56)));
 
         scrollView.setOnScrollChangeListener(new View.OnScrollChangeListener() {
             @Override
             public void onScrollChange(View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY) {
+                root.invalidate();
                 updateStickyNavBar(scrollY);
             }
         });
@@ -332,13 +517,15 @@ public class DiagnosticsActivity extends AppearanceActivity {
                     top = insets.getSystemWindowInsetTop();
                     bottom = insets.getSystemWindowInsetBottom();
                 }
-                int barHeight = palette.dp(44);
+                int barHeight = palette.dp(56);
                 ViewGroup.LayoutParams nlp = navBarContainer.getLayoutParams();
                 if (nlp != null && nlp.height != top + barHeight) {
                     nlp.height = top + barHeight;
                     navBarContainer.setLayoutParams(nlp);
                 }
-                scrollView.setPadding(0, top + barHeight, 0, bottom + palette.dp(28));
+                int left = insets.getSystemWindowInsetLeft(), right = insets.getSystemWindowInsetRight();
+                navBarContainer.setPadding(left, 0, right, 0);
+                scrollView.setPadding(left, top, right, bottom + palette.dp(28));
                 return insets;
             }
         });
@@ -356,54 +543,20 @@ public class DiagnosticsActivity extends AppearanceActivity {
 
         FrameLayout inner = new FrameLayout(this);
 
-        TextView backBtn = new TextView(this);
-        backBtn.setText("‹ 返回");
-        backBtn.setTextColor(palette.systemBlue);
-        backBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        backBtn.setTypeface(palette.fontRegular);
-        backBtn.setGravity(Gravity.CENTER_VERTICAL);
-        backBtn.setPadding(palette.dp(14), 0, palette.dp(14), 0);
-        backBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                finish();
-            }
-        });
-        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        blp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-        inner.addView(backBtn, blp);
-
-        compactTitleView = new TextView(this);
-        compactTitleView.setText("诊断与修复中心");
-        compactTitleView.setTextColor(palette.label);
-        compactTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_HEADLINE);
-        compactTitleView.setTypeface(palette.fontSemibold);
-        compactTitleView.setAlpha(0f);
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.gravity = Gravity.CENTER;
-        inner.addView(compactTitleView, tlp);
-
-        TextView recheckBtn = new TextView(this);
-        recheckBtn.setText("重新检测");
-        recheckBtn.setTextColor(palette.systemBlue);
-        recheckBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_SUBHEAD);
-        recheckBtn.setTypeface(palette.fontSemibold);
-        recheckBtn.setGravity(Gravity.CENTER_VERTICAL);
-        recheckBtn.setPadding(palette.dp(14), 0, palette.dp(14), 0);
-        recheckBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                runDiagnosticsAsync();
-            }
-        });
-        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        rlp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        inner.addView(recheckBtn, rlp);
+        compactTitleView = title();
+        inner.addView(compactTitleView, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout close = new FrameLayout(this);
+        close.setContentDescription(getString(R.string.diag_close));
+        close.setOnClickListener(v -> finish());
+        ImageView glyph = new ImageView(this);
+        glyph.setBackground(UiDrawables.circle(palette.searchFill));
+        glyph.setImageDrawable(StudioChrome.icon(this, palette, R.drawable.ic_cp_x, 20, palette.secondaryLabel));
+        glyph.setScaleType(ImageView.ScaleType.CENTER);
+        close.addView(glyph, new FrameLayout.LayoutParams(palette.dp(34), palette.dp(34), Gravity.CENTER));
+        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(palette.dp(48), palette.dp(48),
+                Gravity.CENTER_VERTICAL | Gravity.END);
+        closeLp.setMarginEnd(palette.dp(8));
+        inner.addView(close, closeLp);
 
         navHairlineView = new View(this);
         navHairlineView.setBackgroundColor(palette.separator);
@@ -414,96 +567,139 @@ public class DiagnosticsActivity extends AppearanceActivity {
         inner.addView(navHairlineView, hlp);
 
         navBarContainer.addView(inner, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, palette.dp(44), Gravity.BOTTOM));
+                ViewGroup.LayoutParams.MATCH_PARENT, palette.dp(56), Gravity.BOTTOM));
     }
 
     private void updateStickyNavBar(int scrollY) {
         if (navBarBgView == null || compactTitleView == null || navHairlineView == null) {
             return;
         }
-        int threshold = palette.dp(40);
-        float alpha = Math.max(0f, Math.min(1f, (scrollY - palette.dp(8)) / (float) threshold));
+        float alpha = Math.max(0f, Math.min(1f, scrollY / (float) palette.dp(24)));
         navBarBgView.setAlpha(alpha);
-        compactTitleView.setAlpha(alpha);
         navHairlineView.setAlpha(alpha);
     }
 
     private void runDiagnosticsAsync() {
-        if (scanning) {
+        if (scanning || isFinishing() || executor.isShutdown()) {
             return;
         }
         scanning = true;
-        summaryDotView.setBackground(UiDrawables.circle(palette.systemBlue));
-        summaryTitleView.setText("正在执行全链路握手检测…");
+        summaryRing.setColor(palette.systemBlue);
+        summaryRing.setActive(true);
+        summaryTitleView.setText(R.string.diag_checking);
+        summarySubtitleView.setText(getString(R.string.diag_summary, "Android " + Build.VERSION.RELEASE));
+        summaryTitleView.setTextColor(palette.label);
+        recheck.setText(R.string.diag_checking);
 
-        final DiagReport report = new DiagReport();
-        report.selfHook = ModuleStatus.isSelfHookActive();
-        report.worldReadable = prefsStore.isWorldReadable();
-        report.sysServerLiveProbe = probeSystemServerActive();
-        collectTargetAppsStatus(report);
-
-        // Fire non-blocking ordered broadcast handshake to SystemUI
-        final boolean[] pingFinished = {false};
-
-        BroadcastReceiver resultReceiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent intent) {
-                if (pingFinished[0]) {
-                    return;
-                }
-                pingFinished[0] = true;
-                Bundle extras = getResultExtras(true);
-                if (getResultCode() == RESULT_OK && extras != null && extras.getBoolean("alive", false)) {
-                    report.sysUiAlive = true;
-                    report.sysUiVersionCode = extras.getInt("version_code", 0);
-                    report.sysUiVersionName = extras.getString("version_name", "");
-                    report.sysUiPrefsReadable = extras.getBoolean("prefs_readable", false);
-                    report.sysUiShellSupported = extras.getBoolean("shell_supported", extras.getBoolean("pip2_ready"));
-                    report.sysUiShellRuntime = extras.getString("shell_runtime", "");
-                    report.sysUiG2Ready = extras.getBoolean("g2_ready", false);
-                }
-                completeDiagnosticsTail(report);
-            }
-        };
-
-        try {
-            ConfigSignals.ping(this, resultReceiver, mainHandler);
-        } catch (Throwable ignored) {
-            pingFinished[0] = true;
-            completeDiagnosticsTail(report);
-        }
-
-        // Guard timeout in case SystemUI is running an older version without ACTION_DIAG_PING handler
-        mainHandler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (!pingFinished[0]) {
-                    pingFinished[0] = true;
-                    completeDiagnosticsTail(report);
-                }
-            }
-        }, PING_TIMEOUT_MS);
+        activeScan = new Scan();
+        activeScan.start();
     }
 
-    private void completeDiagnosticsTail(final DiagReport report) {
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                String lspLogs = ShellRepairHelper.readFilteredLsposedLogs(45);
-                report.lspFilteredLogs = lspLogs;
-                if (!lspLogs.isEmpty() && lspLogs.contains("[SysSrv]")) {
-                    report.sysServerLogActive = true;
-                }
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        scanning = false;
-                        currentReport = report;
-                        renderDiagnostics(report);
+    // Only the active scan may publish. A timed-out request can still receive its ordered
+    // broadcast later, and a slow diagnostic-log read may finish during the next scan.
+    private Scan activeScan;
+
+    private final class Scan {
+        final DiagReport report = new DiagReport();
+        final Runnable systemTimeout = () -> finishSystem(false, null, R.string.diag_timeout);
+        final Runnable deadline = this::publish;
+        boolean systemDone, localDone;
+        int pending;
+
+        boolean active() {
+            return activeScan == this && !isFinishing() && !executor.isShutdown();
+        }
+
+        void start() {
+            report.appLookupError = R.string.diag_targets_timeout;
+            report.selfHook = ModuleStatus.isSelfHookActive();
+            mainHandler.postDelayed(deadline, SCAN_TIMEOUT_MS);
+            mainHandler.postDelayed(systemTimeout, PING_TIMEOUT_MS);
+            try {
+                ConfigSignals.ping(DiagnosticsActivity.this, new BroadcastReceiver() {
+                    @Override public void onReceive(Context context, Intent intent) {
+                        finishSystem(getResultCode() == RESULT_OK, getResultExtras(false), 0);
                     }
-                });
+                }, mainHandler);
+            } catch (RuntimeException | LinkageError unavailable) {
+                finishSystem(false, null, R.string.diag_unavailable);
             }
-        });
+            query(DiagnosticEvidence.FRAMEWORK);
+            query(DiagnosticEvidence.LAUNCHER);
+            executor.execute(this::readLocal);
+        }
+
+        private void finishSystem(boolean success, Bundle data, int reason) {
+            if (!active() || systemDone) return;
+            systemDone = true;
+            mainHandler.removeCallbacks(systemTimeout);
+            report.readSystemUi(success, data);
+            report.systemError = reason;
+            checkDone();
+        }
+
+        private void query(String pkg) {
+            report.processes.put(pkg, null);
+            pending++;
+            ProcessProbe.query(DiagnosticsActivity.this, pkg, mainHandler, reply -> {
+                if (!active()) return;
+                report.processes.put(pkg, reply);
+                pending--;
+                checkDone();
+            });
+        }
+
+        private void readLocal() {
+            // Never hand the worker a report that the UI may already have published.
+            boolean readable = prefsStore.isWorldReadable();
+            boolean probe = probeSystemServerActive();
+            List<AppDiagItem> items = new ArrayList<>();
+            try {
+                collectTargetAppsStatus(items);
+                mainHandler.post(() -> onTargets(readable, probe, items));
+            } catch (RuntimeException unavailable) {
+                mainHandler.post(() -> onTargets(readable, probe, null));
+            }
+            String logs = ShellRepairHelper.readFilteredLsposedLogs(45);
+            mainHandler.post(() -> {
+                if (!active()) return;
+                report.lspFilteredLogs = logs;
+                report.sysServerLogActive = logs.contains("[SysSrv]");
+                localDone = true;
+                checkDone();
+            });
+        }
+
+        private void onTargets(boolean readable, boolean probe, List<AppDiagItem> items) {
+            if (!active()) return;
+            report.worldReadable = readable;
+            report.sysServerLiveProbe = probe;
+            report.appLookupError = items == null ? R.string.diag_targets_unavailable : 0;
+            if (items == null) return;
+            report.appItems.addAll(items);
+            for (AppDiagItem item : items) {
+                if (item.isPlayerTarget()) query(item.pkg);
+            }
+        }
+
+        private void checkDone() {
+            if (localDone && systemDone && pending == 0) publish();
+        }
+
+        private void publish() {
+            if (!active()) return;
+            activeScan = null;
+            mainHandler.removeCallbacks(deadline);
+            mainHandler.removeCallbacks(systemTimeout);
+            if (!systemDone) report.systemError = R.string.diag_timeout;
+            if (pending != 0) {
+                ProcessProbe.Reply timeout = new ProcessProbe.Reply(ProcessProbe.State.TIMEOUT, "", 0, false);
+                report.processes.replaceAll((pkg, reply) -> reply == null ? timeout : reply);
+            }
+            scanning = false;
+            renderDiagnostics(report);
+            openPendingPage();
+        }
     }
 
     private boolean probeSystemServerActive() {
@@ -518,9 +714,11 @@ public class DiagnosticsActivity extends AppearanceActivity {
         }
     }
 
-    private void collectTargetAppsStatus(DiagReport report) {
+    private void collectTargetAppsStatus(List<AppDiagItem> items) {
         Set<String> pkgs = new LinkedHashSet<>();
         pkgs.add(PipConstants.BILI_PACKAGE);
+        pkgs.add(PipConstants.BILI_HD_PACKAGE);
+        pkgs.add(PipConstants.BILI_IN_PACKAGE);
         pkgs.addAll(prefsStore.getOverriddenPackages());
 
         AppOpsManager aom = (AppOpsManager) getSystemService(Context.APP_OPS_SERVICE);
@@ -530,9 +728,12 @@ public class DiagnosticsActivity extends AppearanceActivity {
             }
             boolean installed = false;
             String label = pkg;
-            boolean pipAllowed = true;
+            Boolean pipAllowed = null;
+            BiliCompatibility support = null;
             try {
-                ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                PackageInfo pi = pm.getPackageInfo(pkg, 0);
+                ApplicationInfo ai = pi.applicationInfo;
+                support = BiliCompatibility.from(pi);
                 installed = true;
                 CharSequence cs = ai.loadLabel(pm);
                 if (cs != null && cs.length() > 0) {
@@ -542,97 +743,221 @@ public class DiagnosticsActivity extends AppearanceActivity {
                     int mode = (Build.VERSION.SDK_INT >= 29)
                             ? aom.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_PICTURE_IN_PICTURE, ai.uid, pkg)
                             : aom.checkOpNoThrow(AppOpsManager.OPSTR_PICTURE_IN_PICTURE, ai.uid, pkg);
-                    pipAllowed = (mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT);
+                    if (mode != AppOpsManager.MODE_DEFAULT) pipAllowed = mode == AppOpsManager.MODE_ALLOWED;
                 }
             } catch (PackageManager.NameNotFoundException ignored) {
                 installed = false;
             } catch (Throwable ignored) {}
 
             PipConfig cfg = prefsStore.getConfigForPackage(pkg);
-            if (!installed && !PipConstants.BILI_PACKAGE.equals(pkg) && !cfg.hasAppOverride) {
+            if (!installed && !cfg.hasAppOverride) {
                 continue;
             }
-            report.appItems.add(new AppDiagItem(
-                    pkg, label, installed, pipAllowed, cfg.hasAppOverride, cfg.fallbackNativePip));
+            items.add(new AppDiagItem(
+                    pkg, label, installed, pipAllowed, cfg.hasAppOverride, cfg.fallbackNativePip, support));
         }
     }
 
-    private void renderDiagnostics(DiagReport r) {
+    private String opticsLabel(String status) {
+        if (status == null) return getString(R.string.optics_idle);
+        String prefix = "静态玻璃 · ";
+        boolean fallback = status.startsWith(prefix);
+        String detail = fallback ? status.substring(prefix.length()) : status;
+        int id;
+        switch (detail) {
+            case "等待小窗": id = R.string.optics_idle; break;
+            case "等待首帧": id = R.string.wait_first; break;
+            case "SDR · 播放器": id = R.string.sdr_player; break;
+            case "无可用画面": id = R.string.no_frame; break;
+            case "播放器未响应": id = R.string.unresponsive; break;
+            case "系统不支持取样": id = R.string.unsupported_sampling; break;
+            case "等待小窗图层": id = R.string.waiting_surface; break;
+            case "系统取样接口不可用": id = R.string.unsupported_capture; break;
+            case "视频取样已关闭": id = R.string.sampling_disabled; break;
+            case "无可用视频区域": id = R.string.no_video; break;
+            case "受保护窗口": id = R.string.secure_window; break;
+            case "受保护画面": id = R.string.protected_content; break;
+            case "无法确认输出属性": id = R.string.unconfirmed_output; break;
+            case "播放器 · 无法核实原生首帧，保持输出": id = R.string.keep_first; break;
+            case "播放器 · 原生接续未确认，保持输出": id = R.string.keep_output; break;
+            case "取样受限或格式未知": id = R.string.capture_restricted; break;
+            case "HDR 增益图不可用": id = R.string.no_gainmap; break;
+            case "SDR · 系统画面": id = R.string.sdr_task; break;
+            case "HDR · 原生视频 · 控件取基础画面": id = R.string.hdr_task; break;
+            case "当前系统不支持动态材质": id = R.string.static_only; break;
+            case "没有可用画面": id = R.string.no_capture; break;
+            case "材质绘制不可用": id = R.string.draw_unavailable; break;
+            default: return status;
+        }
+        return (fallback ? getString(R.string.static_glass) : "") + getString(id);
+    }
+
+    private String versionText(String name, int code, boolean showCode) {
+        String version = name.isEmpty() ? getString(R.string.unknown) : "v" + name;
+        return showCode && code > 0 ? version + " (" + code + ")" : version;
+    }
+
+    private void addVersion(LinearLayout target, int label, String value, boolean warn) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(palette.dp(15), palette.dp(12), palette.dp(15), palette.dp(12));
+        if (warn) column.setBackground(UiDrawables.customRoundRect(palette.tagOrangeBg, 0, palette.unit(5)));
+        TextView name = caption(13, warn ? warningText() : palette.label);
+        name.setTypeface(palette.fontMedium);
+        name.setText(label);
+        column.addView(name);
+        TextView version = caption(13, palette.secondaryLabel);
+        version.setText(value);
+        version.setPadding(0, palette.dp(3), 0, 0);
+        column.addView(version);
+        boolean pair = target.getOrientation() == LinearLayout.HORIZONTAL;
+        target.addView(column, new LinearLayout.LayoutParams(pair ? 0 : -1, pair ? -1 : -2, pair ? 1 : 0));
+    }
+
+    private int warningText() {
+        return palette.dark ? 0xffffca7e : 0xff8d4800;
+    }
+
+    private int statusExplanation(SystemUiStatus result) {
+        switch (result) {
+            case READY: return R.string.diag_matching;
+            case VERSION_MISMATCH: return R.string.version_pending_hint;
+            case OFFLINE: return R.string.systemui_no_reply;
+            case UNKNOWN: return R.string.diag_missing;
+            case UNREADABLE: return R.string.diag_prefs;
+            case UNSUPPORTED: return R.string.diag_unsupported;
+            default: throw new AssertionError(result);
+        }
+    }
+
+    private void populateRepairs() {
+        if (loadRepairs != null) {
+            loadRepairs.run();
+            loadRepairs = null;
+        }
+    }
+
+    void renderDiagnostics(DiagReport r) {
+        currentReport = r;
+        DiagnosticEvidence evidence = new DiagnosticEvidence(this, r);
+        evidenceCard.setVisibility(View.VISIBLE);
         boolean l1Ok = r.selfHook && r.worldReadable;
-        boolean l2Needed = prefsStore.getGlobalConfig().unlockAspectRatio || hasAnyFallbackPip(r);
-        boolean l2Ok = r.sysServerLiveProbe || r.sysServerLogActive;
-        boolean l3Fresh = r.sysUiAlive && r.sysUiVersionCode == PipConstants.MODULE_VERSION_CODE && r.sysUiShellSupported;
+        PipConfig cfg = prefsStore.getGlobalConfig();
+        boolean l2Needed = cfg.globalEnabled && (cfg.unlockAspectRatio || hasAnyFallbackPip(r));
+        boolean l2Ok = evidence.frameworkReady;
+        boolean l3Fresh = r.systemUi == SystemUiStatus.READY;
+        boolean mismatch = r.systemUi == SystemUiStatus.VERSION_MISMATCH;
         boolean l4Ok = allInstalledAppsPipAllowed(r);
 
         int issues = 0;
         if (!l1Ok) issues++;
-        if (l2Needed && !l2Ok) issues++;
+        if ((l2Needed && !l2Ok) || evidence.frameworkChanged) issues++;
+        if (evidence.launcherChanged) issues++;
         if (!l3Fresh) issues++;
-        if (!l4Ok) issues++;
+        if (!l4Ok || evidence.playersChanged) issues++;
+        boolean changed = evidence.frameworkChanged || evidence.launcherChanged || evidence.playersChanged;
 
-        if (issues == 0) {
-            summaryDotView.setBackground(UiDrawables.circle(palette.systemGreen));
-            summaryTitleView.setText("全链路 4 层协同正常");
-        } else {
-            summaryDotView.setBackground(UiDrawables.circle(palette.systemOrange));
-            summaryTitleView.setText("检测到 " + issues + " 项待修复或重启生效");
-        }
-        summarySubtitleView.setText(deviceEnvLine() + "\n"
-                + (r.sysUiAlive
-                ? "SystemUI 内存版本: v" + r.sysUiVersionName + " (" + r.sysUiVersionCode + ")"
-                : "SystemUI 未响应。请检查 LSPosed 的系统界面作用域和重启状态。"));
+        String issueCount = getString(R.string.issues_count_prefix) + issues + getString(R.string.issues_count_suffix);
+        boolean warn = cfg.globalEnabled && (issues > 0 || evidence.readinessUnknown);
+        summaryCard.setBackground(UiDrawables.roundRect(warn
+                ? (palette.dark ? 0xff473118 : 0xffffefd4) : palette.secondarySystemGroupedBackground,
+                palette.unit(5), 0, 0));
+        summaryRing.setColor(warn ? warningText() : palette.dark ? palette.systemBlue : palette.secondaryLabel);
+        summaryRing.setActive(cfg.globalEnabled && !warn);
+        summaryTitleView.setTextColor(warn ? warningText() : palette.label);
+        if (!cfg.globalEnabled) summaryTitleView.setText(R.string.disabled);
+        else if (!l3Fresh) summaryTitleView.setText(r.systemLabel());
+        else if (changed) summaryTitleView.setText(R.string.diag_version_warning);
+        else if (evidence.readinessUnknown) summaryTitleView.setText(R.string.diag_partial);
+        else if (issues == 0) summaryTitleView.setText(R.string.all_clear);
+        else summaryTitleView.setText(issueCount);
 
-        topologyContainer.removeAllViews();
+        recheck.setText(R.string.recheck);
+
+        boolean showCode = mismatch && r.sysUiVersionCode != PipConstants.MODULE_VERSION_CODE;
+        String running = r.sysUiAlive ? versionText(r.sysUiVersionName, r.sysUiVersionCode, showCode)
+                : getString(R.string.offline);
+        summarySubtitleView.setText(getString(R.string.diag_summary,
+                r.sysUiAlive ? running : "Android " + Build.VERSION.RELEASE));
+        versionComparison.removeAllViews();
+        versionPair.removeAllViews();
+        versionComparison.setVisibility(mismatch ? View.VISIBLE : View.GONE);
+        versionPair.setVisibility(mismatch ? View.GONE : View.VISIBLE);
+        LinearLayout versions = mismatch ? versionComparison : versionPair;
+        android.content.res.Configuration screen = getResources().getConfiguration();
+        versions.setOrientation(l3Fresh && screen.screenWidthDp >= 360 && screen.fontScale <= 1.15f
+                ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        addVersion(versions, R.string.version_installed,
+                versionText(PipConstants.MODULE_VERSION_NAME, PipConstants.MODULE_VERSION_CODE, showCode), false);
+        addVersion(versions, R.string.diag_running, running, !l3Fresh && cfg.globalEnabled);
+        int explanation = l3Fresh && changed ? R.string.diag_reload_affected : statusExplanation(r.systemUi);
+        String message = getString(cfg.globalEnabled ? explanation : R.string.disabled);
+        versionReason.setText(warn && issues > 1 ? message + " · " + issueCount : message);
+        topologyContainer.bind(r, evidence, running, cfg.globalEnabled);
+
+        repairs.removeAllViews();
+        loadRepairs = () -> renderRepairs(r, evidence, l1Ok, l2Needed, l3Fresh, mismatch, l4Ok);
+        if (repairs.getVisibility() == View.VISIBLE) populateRepairs();
+        refreshLogPreview();
+    }
+
+    private void renderRepairs(DiagReport r, DiagnosticEvidence evidence, boolean l1Ok, boolean l2Needed,
+            boolean l3Fresh, boolean mismatch, boolean l4Ok) {
+        TextView environment = caption(12, palette.secondaryLabel);
+        environment.setPadding(palette.dp(16), palette.dp(12), palette.dp(16), 0);
+        environment.setText(deviceEnvLine());
+        repairs.addView(environment);
 
         // Layer 1: Module & Cross-process Config Base
-        String l1Status = l1Ok ? "已激活" : (r.selfHook ? "权限受限" : "未激活");
+        String l1Status = l1Ok ? getString(R.string.active) : (r.selfHook ? getString(R.string.restricted) : getString(R.string.inactive));
         int l1Color = l1Ok ? palette.systemGreen : palette.systemOrange;
-        String l1Detail = "自身 Hook: " + (r.selfHook ? "正常" : "未注入（请在 LSPosed 勾选画中画增强）")
-                + "\n跨进程配置可读性 (0664): " + (r.worldReadable ? "正常" : "受限");
+        String l1Detail = getString(R.string.self_hook) + (r.selfHook ? getString(R.string.ok) : getString(R.string.self_hook_missing))
+                + getString(R.string.readability) + (r.worldReadable ? getString(R.string.ok) : getString(R.string.limited));
         addTopologyNode(
                 "L1",
-                "模块与配置底座",
+                getString(R.string.module_and_settings),
                 l1Status,
                 l1Color,
                 l1Detail,
-                "同步配置与边界",
+                getString(R.string.sync_settings),
                 false,
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        String note = prefsStore.repairPermissionsAndResync(DiagnosticsActivity.this);
-                        Toast.makeText(DiagnosticsActivity.this,
-                                "已重新下发配置与边界同步 (" + note + ")", Toast.LENGTH_SHORT).show();
+                        PrefsStore.ImportResult result = prefsStore.repairPermissionsAndResync(DiagnosticsActivity.this);
+                        if (result == PrefsStore.ImportResult.SAVED)
+                            Toast.makeText(DiagnosticsActivity.this, getString(R.string.resynced), Toast.LENGTH_SHORT).show();
+                        else reportSave(result);
                         runDiagnosticsAsync();
                     }
                 });
 
-        addFlowConnector("XSharedPreferences 跨进程只读下发");
+        addFlowConnector(getString(R.string.xshared_readonly));
 
         // Layer 2: system_server
         String l2Status;
         int l2Color;
-        if (r.sysServerLiveProbe) {
-            l2Status = "已就绪";
+        if (evidence.frameworkChanged) {
+            l2Status = getString(R.string.diag_other_version);
+            l2Color = palette.systemOrange;
+        } else if (evidence.frameworkReady) {
+            l2Status = getString(R.string.ready);
             l2Color = palette.systemGreen;
         } else if (r.sysServerLogActive) {
-            l2Status = "已挂载旧版";
+            l2Status = getString(R.string.historic);
             l2Color = palette.systemBlue;
         } else if (l2Needed) {
-            l2Status = "待配置";
+            l2Status = getString(R.string.diag_ready_unknown);
             l2Color = palette.systemOrange;
         } else {
-            l2Status = "按需未启用";
+            l2Status = getString(R.string.optional_disabled);
             l2Color = palette.secondaryLabel;
         }
-        String l2Detail = "实时 Binder 探针: " + (r.sysServerLiveProbe
-                ? "已拦截（system_server 活跃）"
-                : (r.sysServerLogActive ? "检测到旧版日志（核心功能正常）" : "未检测到 system_server 作用域"))
-                + "\n职责: 极端宽高比解锁 & 原生 PiP 窗口授权"
-                + (l2Needed && !l2Ok ? "\n提示: 请在 LSPosed 勾选「系统框架 (android)」后按系统习惯安排重启" : "");
+        String l2Detail = evidence.framework + getString(R.string.framework_duty)
+                + "\n" + getString(R.string.diag_scope);
         addTopologyNode(
                 "L2",
-                "系统框架层 (system_server)",
+                getString(R.string.framework_layer),
                 l2Status,
                 l2Color,
                 l2Detail,
@@ -640,42 +965,31 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 false,
                 null);
 
-        addFlowConnector("ActivityRecord 窗口权限 & Task 传递");
+        addFlowConnector(getString(R.string.framework_connector));
 
         // Layer 3: SystemUI PiP2
-        String l3Status;
-        int l3Color;
-        boolean highlightRestart = false;
-        if (l3Fresh) {
-            l3Status = "实时在线 v" + r.sysUiVersionName;
-            l3Color = palette.systemGreen;
-        } else if (!r.sysUiAlive) {
-            l3Status = "需重启或未勾选";
-            l3Color = palette.systemOrange;
-            highlightRestart = true;
-        } else {
-            l3Status = "版本落后 (" + r.sysUiVersionCode + "≠" + PipConstants.MODULE_VERSION_CODE + ")";
-            l3Color = palette.systemOrange;
-            highlightRestart = true;
-        }
+        String l3Status = l3Fresh ? getString(R.string.online_version) + r.sysUiVersionName : getString(r.systemLabel());
+        int l3Color = l3Fresh ? palette.systemGreen : palette.systemOrange;
+        boolean highlightRestart = mismatch || r.systemUi == SystemUiStatus.OFFLINE;
         StringBuilder l3Detail = new StringBuilder();
         if (r.sysUiAlive) {
-            l3Detail.append("画中画引擎 ").append(r.sysUiShellRuntime.isEmpty()
-                            ? (r.sysUiShellSupported ? "等待系统初始化" : "当前固件接口未匹配")
+            l3Detail.append(getString(R.string.pip_engine)).append(r.sysUiShellRuntime.isEmpty()
+                            ? (r.sysUiShellSupported ? getString(R.string.system_starting) : getString(R.string.unsupported_build))
                             : r.sysUiShellRuntime)
-                    .append(" · 硬件 G2 圆角: ").append(r.sysUiG2Ready ? "可用" : "降级普通圆角")
-                    .append("\nSystemUI 读配置: ").append(r.sysUiPrefsReadable ? "正常" : "不可读");
+                    .append(getString(R.string.g2_support)).append(r.sysUiG2Ready ? getString(R.string.available) : getString(R.string.basic_corners))
+                    .append(getString(R.string.sysui_settings)).append(r.sysUiPrefsReadable ? getString(R.string.ok) : getString(R.string.unconfirmed))
+                    .append(getString(R.string.render_summary)).append(opticsLabel(r.optics));
         } else {
-            l3Detail.append("未收到 v").append(PipConstants.MODULE_VERSION_NAME).append(" 实时握手应答。\n")
-                    .append("若你刚刚升级模块 APK，请点击右侧「重启 SystemUI」令内存热更新（不会重启手机）。");
+            l3Detail.append(getString(R.string.no_reply_prefix)).append(PipConstants.MODULE_VERSION_NAME).append(getString(R.string.no_reply_suffix))
+                    .append(getString(R.string.reload_hint));
         }
         addTopologyNode(
                 "L3",
-                "系统界面层 (SystemUI PiP2)",
+                getString(R.string.systemui_layer),
                 l3Status,
                 l3Color,
                 l3Detail.toString(),
-                "重启 SystemUI",
+                getString(R.string.restart_sysui),
                 highlightRestart,
                 new View.OnClickListener() {
                     @Override
@@ -684,11 +998,14 @@ public class DiagnosticsActivity extends AppearanceActivity {
                     }
                 });
 
-        addFlowConnector("SurfaceControl Leash 挂接与手势/控件分发");
+        addFlowConnector(getString(R.string.leash_connector));
 
         // Layer 4: Target Video Apps
-        String l4Status = l4Ok ? "状态正常" : "权限受限";
-        int l4Color = l4Ok ? palette.systemGreen : palette.systemOrange;
+        String l4Status = r.appLookupError != 0 ? getString(R.string.diag_unavailable)
+                : evidence.playersChanged ? getString(R.string.diag_other_version)
+                : r.appItems.isEmpty() ? getString(R.string.no_targets)
+                : getString(l4Ok ? R.string.permissions_ok : R.string.check_needed);
+        int l4Color = l4Ok && !evidence.playersChanged ? palette.systemGreen : palette.systemOrange;
         StringBuilder l4Detail = new StringBuilder();
         for (int i = 0; i < r.appItems.size(); i++) {
             AppDiagItem item = r.appItems.get(i);
@@ -697,42 +1014,49 @@ public class DiagnosticsActivity extends AppearanceActivity {
             }
             l4Detail.append(item.label).append(" (").append(item.pkg).append("): ");
             if (!item.installed) {
-                l4Detail.append("未安装");
+                l4Detail.append(getString(R.string.not_installed));
             } else {
-                l4Detail.append("系统PiP=").append(item.pipAllowed ? "允许" : "禁止");
-                if (item.overridden) {
-                    l4Detail.append(" · 已独立配置");
+                if (item.support != null) {
+                    l4Detail.append(item.support.displayVersion(this)).append(" · ")
+                            .append(getString(item.support.result)).append('\n');
                 }
-                if (item.fallbackPip) {
-                    l4Detail.append(" · 已开启原生接管");
+                if (item.isPlayerTarget()) l4Detail.append("ColorPiP · ")
+                        .append(evidence.playerStatus(this, item.pkg, r.processes.get(item.pkg))).append('\n');
+                l4Detail.append(getString(R.string.pip_permission)).append(item.pipAllowed == null ? getString(R.string.unknown) : item.pipAllowed ? getString(R.string.allowed) : getString(R.string.denied));
+                if (item.overridden) {
+                    l4Detail.append(getString(R.string.has_profile));
+                }
+                if (item.installed && item.fallbackPip) {
+                    l4Detail.append(getString(R.string.takeover_enabled));
                 }
             }
         }
         if (l4Detail.length() == 0) {
-            l4Detail.append("暂无检测到独立配置的视频应用");
+            l4Detail.append(getString(r.appLookupError != 0 ? r.appLookupError : R.string.no_profiles));
+        } else {
+            l4Detail.append("\n\n").append(getString(R.string.diag_scope));
         }
         addTopologyNodeWithDualActions(
                 "L4",
-                "目标视频应用层 (App)",
+                getString(R.string.target_apps),
                 l4Status,
                 l4Color,
                 l4Detail.toString(),
-                "强停重载应用",
+                getString(R.string.restart_apps),
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         showForceStopAppChooser(r);
                     }
                 },
-                "系统 PiP 权限",
+                getString(R.string.manage_pip),
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        ShellRepairHelper.openSystemPipSettings(DiagnosticsActivity.this, PipConstants.BILI_PACKAGE);
+                        showPipPermissionChooser(r);
                     }
                 });
 
-        refreshLogPreview();
     }
 
     private void addTopologyNode(
@@ -828,7 +1152,9 @@ public class DiagnosticsActivity extends AppearanceActivity {
 
         if (action1Title != null && action1Listener != null) {
             LinearLayout btnBar = new LinearLayout(this);
-            btnBar.setOrientation(LinearLayout.HORIZONTAL);
+            boolean stack = action2Title != null && (getResources().getConfiguration().screenWidthDp < 400
+                    || getResources().getConfiguration().fontScale > 1.05f);
+            btnBar.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
             btnBar.setGravity(Gravity.START);
             LinearLayout.LayoutParams bblp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -840,13 +1166,14 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 TextView p2 = makeActionPill(action2Title, false, action2Listener);
                 LinearLayout.LayoutParams p2lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                p2lp.leftMargin = palette.dp(8);
+                if (stack) p2lp.topMargin = palette.dp(8);
+                else p2lp.leftMargin = palette.dp(8);
                 btnBar.addView(p2, p2lp);
             }
             node.addView(btnBar, bblp);
         }
 
-        topologyContainer.addView(node);
+        repairs.addView(node);
     }
 
     private TextView makeActionPill(String text, boolean primaryHighlight, final View.OnClickListener listener) {
@@ -862,6 +1189,8 @@ public class DiagnosticsActivity extends AppearanceActivity {
             btn.setBackground(UiDrawables.roundRect(palette.tagBlueBg, palette.dpF(8f), 0, 0));
         }
         btn.setPadding(palette.dp(12), palette.dp(6), palette.dp(12), palette.dp(6));
+        btn.setMinimumHeight(palette.dp(44));
+        btn.setGravity(Gravity.CENTER);
         btn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -891,94 +1220,62 @@ public class DiagnosticsActivity extends AppearanceActivity {
         conn.addView(relTv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        topologyContainer.addView(conn);
+        repairs.addView(conn);
     }
 
     private void confirmRestartSystemUi() {
-        new AlertDialog.Builder(this)
-                .setTitle("重启 SystemUI 进程")
-                .setMessage("仅重启「系统界面 (com.android.systemui)」以立即加载最新版画中画增强，绝不会重启手机或系统框架。\n\n屏幕可能短暂黑屏 1–2 秒后自动恢复，确认继续？")
-                .setNegativeButton(R.string.btn_cancel, null)
-                .setPositiveButton("仅重启 SystemUI", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        summaryDotView.setBackground(UiDrawables.circle(palette.systemBlue));
-                        summaryTitleView.setText("正在重启 SystemUI 并等待重新握手…");
-                        executor.execute(new Runnable() {
-                            @Override
-                            public void run() {
-                                final ShellRepairHelper.CmdResult res = ShellRepairHelper.restartSystemUiOnly();
-                                mainHandler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (!res.ok) {
-                                            Toast.makeText(DiagnosticsActivity.this,
-                                                    "未获取到 Root 权限，请在系统设置或 LSPosed 中手动重启系统界面",
-                                                    Toast.LENGTH_LONG).show();
-                                            runDiagnosticsAsync();
-                                            return;
-                                        }
-                                        mainHandler.postDelayed(new Runnable() {
-                                            @Override
-                                            public void run() {
-                                                runDiagnosticsAsync();
-                                            }
-                                        }, 2800L);
-                                    }
-                                });
+        new StudioSheet(this, palette, getString(R.string.restart_system_ui))
+                .note(getString(R.string.restart_system_ui_note))
+                .danger(getString(R.string.restart_system_ui_only), () -> {
+                    summaryRing.setColor(palette.systemBlue);
+                    summaryRing.setActive(true);
+                    summaryTitleView.setText(getString(R.string.restarting_system_ui));
+                    executor.execute(() -> {
+                        ShellRepairHelper.CmdResult result = ShellRepairHelper.restartSystemUiOnly();
+                        mainHandler.post(() -> {
+                            if (isFinishing() || executor.isShutdown()) return;
+                            if (result.ok) mainHandler.postDelayed(this::runDiagnosticsAsync, 2800L);
+                            else {
+                                Toast.makeText(this, getString(R.string.root_required), Toast.LENGTH_LONG).show();
+                                runDiagnosticsAsync();
                             }
                         });
-                    }
-                })
-                .show();
+                    });
+                }).secondary(getString(R.string.cancel), () -> {}).show();
+    }
+
+    private void showPipPermissionChooser(DiagReport report) {
+        StudioSheet sheet = new StudioSheet(this, palette, getString(R.string.manage_pip));
+        for (AppDiagItem item : report.appItems) {
+            if (!item.installed) continue;
+            sheet.option(item.label, R.drawable.ic_cp_apps, item.pkg, false,
+                    () -> ShellRepairHelper.openSystemPipSettings(this, item.pkg));
+        }
+        sheet.secondary(getString(R.string.all_apps), () -> ShellRepairHelper.openSystemPipSettings(this, null)).show();
     }
 
     private void showForceStopAppChooser(DiagReport r) {
-        final List<AppDiagItem> installed = new ArrayList<>();
+        StudioSheet sheet = new StudioSheet(this, palette, getString(R.string.stop_video_apps));
+        boolean found = false;
         for (AppDiagItem item : r.appItems) {
-            if (item.installed) {
-                installed.add(item);
-            }
-        }
-        if (installed.isEmpty()) {
-            Toast.makeText(this, "未找到已安装的目标视频应用", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String[] labels = new String[installed.size()];
-        for (int i = 0; i < installed.size(); i++) {
-            labels[i] = installed.get(i).label + " (" + installed.get(i).pkg + ")";
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("选择要强停重载的视频应用")
-                .setItems(labels, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        final AppDiagItem chosen = installed.get(which);
-                        executor.execute(new Runnable() {
-                            @Override
-                            public void run() {
-                                final ShellRepairHelper.CmdResult res = ShellRepairHelper.forceStopPackage(chosen.pkg);
-                                mainHandler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (res.ok) {
-                                            Toast.makeText(DiagnosticsActivity.this,
-                                                    "已强停重载 " + chosen.label, Toast.LENGTH_SHORT).show();
-                                            runDiagnosticsAsync();
-                                        } else {
-                                            Toast.makeText(DiagnosticsActivity.this,
-                                                    "无 Root 强停权限，已为你打开系统应用详情页",
-                                                    Toast.LENGTH_SHORT).show();
-                                            ShellRepairHelper.openAppDetailsSettings(DiagnosticsActivity.this, chosen.pkg);
-                                        }
-                                    }
-                                });
-                            }
-                        });
+            if (!item.installed) continue;
+            found = true;
+            sheet.option(item.label, R.drawable.ic_cp_apps, item.pkg, false, () -> executor.execute(() -> {
+                ShellRepairHelper.CmdResult result = ShellRepairHelper.forceStopPackage(item.pkg);
+                mainHandler.post(() -> {
+                    if (isFinishing() || executor.isShutdown()) return;
+                    if (result.ok) {
+                        Toast.makeText(this, getString(R.string.stopped_prefix) + item.label, Toast.LENGTH_SHORT).show();
+                        runDiagnosticsAsync();
+                    } else {
+                        Toast.makeText(this, getString(R.string.root_app_details), Toast.LENGTH_SHORT).show();
+                        ShellRepairHelper.openAppDetailsSettings(this, item.pkg);
                     }
-                })
-                .setNegativeButton(R.string.btn_cancel, null)
-                .show();
+                });
+            }));
+        }
+        if (found) sheet.secondary(getString(R.string.cancel), () -> {}).show();
+        else Toast.makeText(this, getString(R.string.no_target_installed), Toast.LENGTH_SHORT).show();
     }
 
     private void refreshLogPreview() {
@@ -993,7 +1290,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
             sb.append(lines[i]).append('\n');
         }
         if (lines.length > max) {
-            sb.append("... (共 ").append(lines.length).append(" 行，点击下方按钮导出/分享完整日志)");
+            sb.append(getString(R.string.lines_prefix)).append(lines.length).append(getString(R.string.lines_suffix));
         }
         logPreviewTv.setText(sb.toString().trim());
     }
@@ -1023,8 +1320,10 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 .append(", G2Corner=").append(r.sysUiG2Ready)
                 .append(", SysUIPrefs=").append(r.sysUiPrefsReadable).append('\n');
         sb.append("L4 TargetApps:\n");
+        DiagnosticNames names = new DiagnosticNames(maskThirdPartyPkgs);
+        sb.append("SystemUI=").append(r.systemUi).append(" optics=").append(names.mask(opticsLabel(r.optics))).append('\n');
         for (AppDiagItem item : r.appItems) {
-            String p = maskPackageIfNeeded(item.pkg, maskThirdPartyPkgs);
+            String p = names.mask(item.pkg);
             sb.append("  - ").append(p)
                     .append(" installed=").append(item.installed)
                     .append(" pipAllowed=").append(item.pipAllowed)
@@ -1051,47 +1350,35 @@ public class DiagnosticsActivity extends AppearanceActivity {
         sb.append("\n[3] In-Memory Ring Events\n");
         String uiRing = DiagLogBuffer.dump();
         if (!uiRing.isEmpty()) {
-            sb.append("--- App/UI ---\n").append(maskTextPackagesIfNeeded(uiRing, r, maskThirdPartyPkgs)).append('\n');
+            sb.append("--- App/UI ---\n").append(names.mask(uiRing)).append('\n');
         }
         if (r.lspFilteredLogs != null && !r.lspFilteredLogs.isEmpty()) {
             sb.append("\n[4] LSPosed Filtered [ColorPiP] Logs\n");
-            sb.append(maskTextPackagesIfNeeded(r.lspFilteredLogs, r, maskThirdPartyPkgs)).append('\n');
+            sb.append(names.mask(r.lspFilteredLogs)).append('\n');
         }
         return sb.toString();
     }
 
-    private String maskPackageIfNeeded(String pkg, boolean mask) {
-        if (!mask || pkg == null || pkg.isEmpty()
-                || "android".equals(pkg)
-                || PipConstants.SYSTEMUI_PACKAGE.equals(pkg)
-                || PipConstants.MODULE_PACKAGE.equals(pkg)
-                || PipConstants.BILI_PACKAGE.equals(pkg)) {
-            return pkg;
-        }
-        return "app_" + Integer.toHexString(pkg.hashCode() & 0xFFFF);
-    }
+    /** Per-report aliases cover unconfigured apps in logs too. Never substitute a package prefix. */
+    static final class DiagnosticNames {
+        private static final Pattern PACKAGE = Pattern.compile("(?<![\\w.])[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+(?!\\w)");
+        private final LinkedHashMap<String,String> aliases = new LinkedHashMap<>();
+        private final boolean enabled;
+        DiagnosticNames(boolean enabled) { this.enabled = enabled; }
 
-    private String maskTextPackagesIfNeeded(String text, DiagReport r, boolean mask) {
-        if (!mask || text == null || text.isEmpty()) {
-            return text;
-        }
-        String out = text;
-        Map<String, ?> all = prefsStore.raw().getAll();
-        if (all != null) {
-            for (String pkg : prefsStore.getOverriddenPackages()) {
-                String masked = maskPackageIfNeeded(pkg, true);
-                if (!masked.equals(pkg)) {
-                    out = out.replace(pkg, masked);
-                }
+        String mask(String input) {
+            if (!enabled || input == null) return input;
+            Matcher m = PACKAGE.matcher(input);
+            StringBuffer out = new StringBuffer();
+            while (m.find()) {
+                String value = m.group();
+                if (PipConstants.MODULE_PACKAGE.equals(value) || PipConstants.SYSTEMUI_PACKAGE.equals(value)) continue;
+                String name = aliases.computeIfAbsent(value, ignored -> "app_" + (aliases.size() + 1));
+                m.appendReplacement(out, name);
             }
+            m.appendTail(out);
+            return out.toString();
         }
-        for (AppDiagItem item : r.appItems) {
-            String masked = maskPackageIfNeeded(item.pkg, true);
-            if (!masked.equals(item.pkg)) {
-                out = out.replace(item.pkg, masked);
-            }
-        }
-        return out;
     }
 
     private void launchSaveLogDocument() {
@@ -1103,7 +1390,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         try {
             startActivityForResult(intent, REQ_EXPORT_LOG);
         } catch (Throwable t) {
-            Toast.makeText(this, "无法打开文件选择器，已复制到剪贴板", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.fallback_clipboard), Toast.LENGTH_SHORT).show();
             copyDiagnosticReport();
         }
     }
@@ -1112,21 +1399,58 @@ public class DiagnosticsActivity extends AppearanceActivity {
         String text = buildExportText(currentReport, sanitizePackages);
         Intent send = new Intent(Intent.ACTION_SEND);
         send.setType("text/plain");
-        send.putExtra(Intent.EXTRA_SUBJECT, "ColorPiP v" + PipConstants.MODULE_VERSION_NAME + " 诊断日志");
+        send.putExtra(Intent.EXTRA_SUBJECT, "ColorPiP v" + PipConstants.MODULE_VERSION_NAME + getString(R.string.diagnostics_suffix));
         send.putExtra(Intent.EXTRA_TEXT, text);
         try {
-            startActivity(Intent.createChooser(send, "分享诊断日志"));
+            startActivity(Intent.createChooser(send, getString(R.string.share_log)));
         } catch (Throwable t) {
             copyDiagnosticReport();
         }
     }
 
+    private void showVersions(DiagReport r) {
+        DiagnosticEvidence evidence = new DiagnosticEvidence(this, r);
+        String runtime = r.sysUiAlive ? versionText(r.sysUiVersionName, r.sysUiVersionCode, true)
+                : getString(R.string.offline);
+        new StudioSheet(this, palette, getString(R.string.active_versions))
+                .note(getString(R.string.same_installed) + " · "
+                        + versionText(PipConstants.MODULE_VERSION_NAME, PipConstants.MODULE_VERSION_CODE, true))
+                .note("SystemUI · " + runtime + "\n" + getString(r.systemLabel()))
+                .note(getString(R.string.diag_process_pair, evidence.framework, evidence.launcher))
+                .note(getString(R.string.diag_player) + "\n" + evidence.playerDetails)
+                .note(getString(R.string.diag_scope))
+                .show();
+    }
+
+    private void showControls(DiagReport r) {
+        int description = r.controls == ControlSource.COLORPIP ? R.string.source_own
+                : r.controls == ControlSource.PLAYER ? R.string.source_player : R.string.source_unknown;
+        new StudioSheet(this, palette, getString(R.string.source_controls))
+                .note(getString(description))
+                .note(getString(R.string.render_summary).trim() + " "
+                        + (r.sysUiAlive && r.optics != null ? opticsLabel(r.optics) : getString(R.string.unknown)))
+                .note(getString(R.string.source_at_scan))
+                .show();
+    }
+
+    private void previewFeedback(DiagReport report) {
+        String text = report.feedback();
+        new StudioSheet(this, palette, getString(R.string.feedback_preview))
+                .note(text)
+                .note(getString(R.string.safe_fields))
+                .primary(getString(R.string.copy_safe), () -> copyText(text, R.string.safe_copied))
+                .show();
+    }
+
     private void copyDiagnosticReport() {
-        String text = buildExportText(currentReport, sanitizePackages);
+        copyText(buildExportText(currentReport, sanitizePackages), R.string.copied_log);
+    }
+
+    private void copyText(String text, int message) {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("ColorPiP Diagnostics", text));
-            Toast.makeText(this, "已复制全链路诊断日志", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(message), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1139,6 +1463,11 @@ public class DiagnosticsActivity extends AppearanceActivity {
         row.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         row.setMinimumHeight(palette.dp(46));
         row.setPadding(palette.dp(16), palette.dp(10), palette.dp(16), palette.dp(10));
+        if (textColor == palette.label) {
+            row.setCompoundDrawablesRelative(null, null,
+                    StudioChrome.icon(this, palette, R.drawable.ic_cp_right, 15, palette.secondaryLabel), null);
+            row.setCompoundDrawablePadding(palette.dp(8));
+        }
         row.setOnClickListener(listener);
         card.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1154,7 +1483,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
 
     private boolean hasAnyFallbackPip(DiagReport r) {
         for (AppDiagItem item : r.appItems) {
-            if (item.fallbackPip) {
+            if (item.installed && item.fallbackPip) {
                 return true;
             }
         }
@@ -1162,11 +1491,12 @@ public class DiagnosticsActivity extends AppearanceActivity {
     }
 
     private boolean allInstalledAppsPipAllowed(DiagReport r) {
+        boolean checked = false;
         for (AppDiagItem item : r.appItems) {
-            if (item.installed && !item.pipAllowed) {
-                return false;
-            }
+            if (!item.installed) continue;
+            if (!Boolean.TRUE.equals(item.pipAllowed)) return false;
+            checked = true;
         }
-        return true;
+        return checked;
     }
 }

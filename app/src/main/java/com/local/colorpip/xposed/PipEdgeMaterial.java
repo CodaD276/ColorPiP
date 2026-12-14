@@ -14,36 +14,30 @@ import android.graphics.Shader;
 
 /** The same live edge shader for SurfaceView video and system PiP task textures. */
 final class PipEdgeMaterial {
-    // Composite only the change in the captured pixels so the underlying HDR surface
-    // keeps the display's native brightness everywhere the material is neutral.
+    // Bound only the lens samples. Leave the native HDR layer outside their silhouettes.
+    private static final String WORKING_COLOR = PipLensGeometry.workingColor(true);
     private static final String OVERLAY =
-            "uniform float sampledFace;"
-            + "half4 overlay(float3 src,float3 target,float depth){"
-            + "float coverage=smoothstep(0.,1.5,depth);"
-            + "if(sampledFace>.5)return half4(target,1.)*coverage;"
-            + "float3 delta=target-src;"
-            + "float3 need=max(delta/max(1.-src,float3(.12)),-delta/max(src,float3(.12)));"
-            + "float alpha=clamp(max(need.r,max(need.g,need.b)),0.,1.);"
-            + "return half4(clamp(src*alpha+delta,float3(0.),float3(alpha)),alpha)*coverage;}";
+            "half4 overlay(float3 target,float depth){"
+            + "return half4(target,1.)*smoothstep(0.,1.5,depth);}";
 
     private static final String GLASS = "uniform shader video;uniform float imagePass;"
             + "uniform float2 origin,size;uniform float radius,softnessGain;"
-            + "float3 sampleBackdrop(float2 p){return video.eval(p).rgb;}"
+            + WORKING_COLOR + "float3 sampleBackdrop(float2 p){return lensRGB(video.eval(p).rgb);}"
             + OVERLAY + PipLensGeometry.materialShader(true)
             + "half4 main(float2 point){float2 p=point-origin-size*.5,a=max(size*.5-radius,float2(0.));"
             + "float2 radial=p-clamp(p,-a,a);float len=length(radial),depth=radius-len;"
             + "float3 src=sampleBackdrop(point);if(depth<=0.)return imagePass>.5?half4(src,1.):half4(0.);"
             + "float3 target=glassColor(point,p,size,radial/max(len,.001),radius,depth,src);"
-            + "return imagePass>.5?half4(target,1.):overlay(src,edgeColor(target,point,size,radial/max(.001,len),radius,depth),depth);}";
+            + "return imagePass>.5?half4(target,1.):overlay(edgeColor(target,point,size,radial/max(.001,len),radius,depth),depth);}";
 
     private static final String COMPOSITE = "uniform shader original,filtered;"
             + "uniform float2 offset,origin,size;uniform float radius;"
-            + "float3 sampleBackdrop(float2 p){return original.eval(p).rgb;}"
+            + WORKING_COLOR + "float3 sampleBackdrop(float2 p){return lensRGB(original.eval(p).rgb);}"
             + OVERLAY + PipLensGeometry.colorShader(true)
             + "half4 main(float2 point){float2 p=point-origin-size*.5,a=max(size*.5-radius,float2(0.));"
             + "float2 radial=p-clamp(p,-a,a);float len=length(radial),depth=radius-len;if(depth<=0.)return half4(0.);"
             + "float2 uv=point+offset;float3 color=edgeColor(filtered.eval(point).rgb,uv,size,radial/max(.001,len),radius,depth);"
-            + "return overlay(sampleBackdrop(uv),color,depth);}";
+            + "return overlay(color,depth);}";
 
     private final RuntimeShader shader = new RuntimeShader(GLASS);
     private final RuntimeShader composite = new RuntimeShader(COMPOSITE);
@@ -60,7 +54,12 @@ final class PipEdgeMaterial {
 
     private PipGlassProfile currentProfile;
 
-    PipEdgeMaterial() {
+    static PipEdgeMaterial tryCreate() {
+        try { return new PipEdgeMaterial(); }
+        catch (IllegalArgumentException | LinkageError unsupportedShader) { return null; }
+    }
+
+    private PipEdgeMaterial() {
         setProfile(PipGlassProfile.DEFAULT);
         paint.setShader(shader);
     }
@@ -85,20 +84,15 @@ final class PipEdgeMaterial {
                 profile.factor(PipGlassProfile.Control.LIGHT_BAND), profile.factor(PipGlassProfile.Control.CAPSULE_END),profile.extraDispersion());
     }
 
-    void bind(Bitmap frame, int width, int height) {
-        bind(frame, width, height, false);
-    }
+    private final Matrix scale = new Matrix();
 
-    void bind(Bitmap frame, int width, int height, boolean sampledFace) {
-        // A task capture and the displayed video may have different presentation times.
-        // Within an SDR lens, present all optical terms from one sample.
-        shader.setFloatUniform("sampledFace", sampledFace ? 1f : 0f);
-        composite.setFloatUniform("sampledFace", sampledFace ? 1f : 0f);
+    void bind(Bitmap frame, int width, int height) {
         BitmapShader sample = new BitmapShader(frame, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         sample.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
-        Matrix matrix = new Matrix();
-        matrix.setScale(width / (float)frame.getWidth(), height / (float)frame.getHeight());
-        sample.setLocalMatrix(matrix);
+        if (width != frame.getWidth() || height != frame.getHeight()) {
+            scale.setScale(width / (float)frame.getWidth(), height / (float)frame.getHeight());
+            sample.setLocalMatrix(scale);
+        }
         shader.setInputShader("video", sample);
         composite.setInputShader("original", sample);
         generation++;
@@ -143,7 +137,7 @@ final class PipEdgeMaterial {
 
             if (layer.sigma != sigma) {
                 // Android's public blur radius is converted to sigma by the image filter.
-                float radius = Math.max(.01f,(sigma-.5f) / .57735f);
+                float radius = PipBackdropBlur.androidRadius(sigma);
                 layer.blur = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP);
                 layer.sigma = sigma;
             }

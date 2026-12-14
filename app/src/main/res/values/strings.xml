@@ -5,7 +5,7 @@
     <string name="search_apps_hint">Search app name or package</string>
     <string name="section_status">STATUS</string>
     <string name="section_global">GLOBAL PIP DEFAULTS</string>
-    <string name="section_apps">SUPPORTED APPS</string>
+    <string name="section_apps">Apps shown</string>
     <string name="row_module_status">Module Status</string>
     <string name="row_diagnostics">Diagnostics &amp; Repair Center</string>
     <string name="row_sandbox">Live PiP Test Sandbox</string>
@@ -22,5 +22,6 @@
     <string name="loading_apps">Scanning installed apps…</string>
     <string name="toast_saved">Saved; takes effect on next PiP entry</string>
     <string name="open_source_license">Open-source license</string>
-    <string name="open_source_summary">Copyright © 2026 ColorPiP contributors. Distributed under GPL-3.0-only, without warranty. You may share or modify it under the terms below.</string>
+    <string name="project_copyright">Copyright © 2026 %1$s and ColorPiP contributors.</string>
+    <string name="open_source_summary">Distributed under GPL-3.0-only, without warranty. You may share or modify it under the terms below.</string>
 </resources>

@@ -24,6 +24,10 @@ final class PipBackup {
         values.putIfAbsent(KEY_APPEARANCE, APPEARANCE_SYSTEM);
         values.putIfAbsent(KEY_MENU_APPEARANCE, values.get(KEY_APPEARANCE));
         values.putIfAbsent(KEY_CLOSE_ON_COMPLETION, false);
+        migrateOptics(values);
+    }
+
+    private static void migrateOptics(Map<String, Object> values) {
         Boolean hdr = (Boolean) values.remove(KEY_HDR_REFRACTION);
         Boolean dolby = (Boolean) values.remove(KEY_DOLBY_REFRACTION);
         if (hdr != null || dolby != null) {
@@ -36,7 +40,7 @@ final class PipBackup {
         return Integer.parseInt(reader.nextString());
     }
 
-    static Map<String, Object> parse(String json) throws IOException {
+    static PrefsStore.ImportPreview parse(String json, Map<String, ?> previous) throws IOException {
         Map<String, Object> values = new HashMap<>();
         Set<String> fields = new HashSet<>();
         try (JsonReader reader = new JsonReader(new StringReader(json))) {
@@ -84,25 +88,51 @@ final class PipBackup {
                 && !values.containsKey(KEY_DEFAULT_WIDTH_PCT))
             throw new IllegalArgumentException("missing profile");
 
-        migrate(values);
+        // A legacy appearance-only export is a patch, even if it has a version.
+        boolean complete = fields.contains("schema") && values.keySet().containsAll(java.util.Arrays.asList(
+                KEY_GLOBAL_ENABLED, KEY_MIN_WIDTH_PCT, KEY_DEFAULT_WIDTH_PCT, KEY_MAX_WIDTH_PCT,
+                KEY_CORNER_RADIUS_DP, KEY_MENU_STYLE));
+        int supplied = values.size();
+        if (complete) migrate(values);
+        else {
+            migrateOptics(values);
+            previous.forEach(values::putIfAbsent);
+        }
+        validate(values);
+        return new PrefsStore.ImportPreview(previous, values, supplied, complete);
+    }
+
+    static void validate(Map<String, Object> values) {
+        if (!unknownKeys(values).isEmpty()) throw new IllegalArgumentException("unknown preference");
+    }
+
+    // Use the import schema to select exportable fields. Never change live preferences.
+    static Map<String, Object> exportable(Map<String, ?> prefs) {
+        Map<String, Object> values = new HashMap<>();
+        prefs.forEach((key, value) -> {
+            if (value instanceof Integer || value instanceof Boolean) values.put(key, value);
+        });
+        values.keySet().removeAll(unknownKeys(values));
+        return values;
+    }
+
+    private static Set<String> unknownKeys(Map<String, Object> values) {
         Set<String> packages = new HashSet<>();
         for (String key : values.keySet()) {
             if (!key.startsWith(PREFIX_APP)) continue;
             int colon = key.indexOf(':', PREFIX_APP.length());
-            if (colon < 0) throw new IllegalArgumentException(key);
+            if (colon < 0) continue;
             String pkg = key.substring(PREFIX_APP.length(), colon);
-            if (!PACKAGE.matcher(pkg).matches()) throw new IllegalArgumentException(key);
+            if (!PACKAGE.matcher(pkg).matches()) continue;
             packages.add(pkg);
         }
         Set<String> unchecked = new HashSet<>(values.keySet());
         PipConfig.Values candidate = new PipConfig.Values(values, unchecked);
         candidate.number(KEY_APPEARANCE, 0, 0, APPEARANCE_DARK);
         candidate.number(KEY_MENU_APPEARANCE, 0, 0, APPEARANCE_DARK);
-        candidate.number(KEY_SCRUB_MODE, DEFAULT_SCRUB_MODE, 0, 1);
         candidate.number("sandbox_scrub_haptic", 0, 0, 2);
         PipConfig.resolve(candidate, null);
         for (String pkg : packages) PipConfig.resolve(candidate, pkg);
-        if (!unchecked.isEmpty()) throw new IllegalArgumentException("unknown preference");
-        return values;
+        return unchecked;
     }
 }

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Diagnostics</string>
+    <string name="diag_close">Close diagnostics</string>
+    <string name="diag_checking">Checking…</string>
+    <string name="diag_framework">Framework</string>
+    <string name="diag_framework_note">A live PiP probe can confirm that the framework responds. Only the module reply identifies its running version.</string>
+    <string name="diag_launcher">Launcher</string>
+    <string name="diag_launcher_note">A launcher log describes an earlier load. Only a live reply identifies the current module version.</string>
+    <string name="diag_player">Video player</string>
+    <string name="diag_player_note">A player frozen in the background may not reply. Open it and switch directly back to Diagnostics to check again automatically.</string>
+    <string name="diag_player_history">Previously loaded v%1$s</string>
+    <string name="diag_matching">The installed and running SystemUI module versions match. Other processes are checked separately.</string>
+    <string name="diag_actual">Only the full version name and version code in this SystemUI response are used for comparison.</string>
+    <string name="diag_missing">SystemUI responded without complete version or runtime information.</string>
+    <string name="diag_prefs">SystemUI cannot read preferences. Check module access and sync settings.</string>
+    <string name="diag_unsupported">The PiP interface is not supported on this system. Include the system version in your feedback.</string>
+    <string name="diag_read_only">Checking again reads current status without restarting SystemUI or the device.</string>
+    <string name="diag_repair">Detailed checks and repairs</string>
+    <string name="diag_feedback">Playback and feedback</string>
+    <string name="diag_summary">SystemUI · %1$s</string>
+    <string name="diag_running">SystemUI build</string>
+    <string name="diag_expand">Expand %1$s</string>
+    <string name="diag_collapse">Collapse %1$s</string>
+    <string name="diag_scope">A reply confirms that ColorPiP loaded in the process. No reply can also mean the process is idle or uses an older module. Check the current scope in LSPosed.</string>
+    <string name="diag_live_probe">PiP probe responded</string>
+    <string name="diag_history">Earlier load recorded</string>
+    <string name="diag_player_count">%1$d of %2$d players replied</string>
+    <string name="diag_no_reply">No module reply</string>
+    <string name="diag_unavailable">Check unavailable</string>
+    <string name="diag_timeout">Check timed out</string>
+    <string name="diag_targets_timeout">Timed out reading the app list</string>
+    <string name="diag_targets_unavailable">App list unavailable</string>
+    <string name="diag_loaded">Loaded</string>
+    <string name="diag_partial">Some hooks did not confirm readiness</string>
+    <string name="diag_ready_unknown">Readiness unknown</string>
+    <string name="diag_other_version">Version mismatch</string>
+    <string name="diag_version_warning">Some versions differ</string>
+    <string name="diag_reload_affected">SystemUI is up to date. Check which process has a different module version below.</string>
+    <string name="diag_process_pair">Framework · %1$s\nLauncher · %2$s</string>
+</resources>

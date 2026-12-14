@@ -6,7 +6,7 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.util.regex.Pattern;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -17,7 +17,10 @@ final class ChronosSubtitleLayout {
     private static final String MARKER = "colorPipSubtitlePx";
     private static final String TRACK_MARKER = "colorPipResizeTracks";
     private static final String ENTRY = "res/src/danmaku/business/demand/entry_point/";
-    private static Path lastPatched;
+    private static final Pattern PLAYER_VIEW = Pattern.compile(
+            "\\b(?:class\\s+Pe\\b|Pe\\s*=\\s*class\\b)");
+    private static final Pattern VECTOR = Pattern.compile(
+            "\\b(?:function\\s+ri\\s*\\(|ri\\s*=\\s*(?:function\\b|(?:\\([^)]*\\)|[\\w$]+)\\s*=>))");
 
     private ChronosSubtitleLayout() {}
 
@@ -49,13 +52,29 @@ final class ChronosSubtitleLayout {
         if ("sandbox".equals(root.getName())) root = root.getParentFile();
         if (root == null || !root.getPath().contains("/tv.danmaku.bili/files/cron/")) return;
         Path entry = root.toPath().resolve(ENTRY);
-        if (entry.equals(lastPatched)) return;
         Path mainPath = entry.resolve("index_main.js");
         Path workerPath = entry.resolve("@cronc.worker.dfm_script.js");
-        if (!Files.isRegularFile(mainPath) || !Files.isRegularFile(workerPath)) return;
+        if (!Files.isRegularFile(mainPath) || !Files.isRegularFile(workerPath)
+                || !mainPath.toRealPath().startsWith(root.toPath())
+                || !workerPath.toRealPath().startsWith(root.toPath())) return;
         String main = Files.readString(mainPath, StandardCharsets.UTF_8);
         String worker = Files.readString(workerPath, StandardCharsets.UTF_8);
-        if (!main.contains(MARKER)) {
+        String[] pair = prepare(main, worker);
+        if (pair == null) {
+            Log.w("ColorPiPCC", "Unknown or mismatched Chronos scripts, keeping original pair");
+            return;
+        }
+        if (main.equals(pair[0]) && worker.equals(pair[1])) return;
+        ChronosScriptPair.install(mainPath, workerPath, main, worker, pair);
+        Log.i("ColorPiPCC", "Bilibili native subtitle layout enabled");
+    }
+
+    static String[] prepare(String main, String worker) {
+        boolean font = main.contains(MARKER);
+        if (font != worker.contains(MARKER) || (font && (!main.contains("colorpip_subtitle_px")
+                || !worker.contains("applyColorPipSubtitle(r,secondary)")))) return null;
+        if (main.contains(TRACK_MARKER) != worker.contains("colorPipRebaseTrackCache")) return null;
+        if (!font) {
             main = replaceOne(main, "e|=this.updateSubtitleFontMode(A(t.font_mode)?t.font_mode:void 0)",
                     "e|=this.updateSubtitleFontMode(A(t.font_mode)?t.font_mode:void 0),"
                     + "e|=(A(t.colorpip_subtitle_px)&&this._userInfo." + MARKER + "!==t.colorpip_subtitle_px"
@@ -63,11 +82,10 @@ final class ChronosSubtitleLayout {
             main = replaceOne(main, "subtitleFontMode:Z.instance.subtitleConfig.info.fontMode",
                     "subtitleFontMode:Z.instance.subtitleConfig.info.fontMode,"
                     + MARKER + ":Z.instance.subtitleConfig.info." + MARKER);
-        }
-        if (!worker.contains(MARKER)) {
             worker = replaceOne(worker, "this._fontMode=t,this.applyRendererConfig(this._mainRenderer",
                     "this._fontMode=t,this." + MARKER + "=e.json." + MARKER + "||0,"
                     + "this.applyRendererConfig(this._mainRenderer");
+            if (main == null || worker == null) return null;
             String nativeLayout = "e.maxLayoutWidth=this.renderMaxLayoutWidth(t),e.factor=this.rendererFactor(s)";
             String otherStyle = ",globalThis.__bilSubtitleStyle.apply(e)";
             if (worker.contains(nativeLayout + otherStyle)) nativeLayout += otherStyle;
@@ -78,28 +96,21 @@ final class ChronosSubtitleLayout {
                     + "{r.fontSize=this." + MARKER + "*(secondary ? .90 : 1)/r.factor;}}"
                     + "handleOnVideoFrameChanged(e){var i;const t=e.json.videoFrame");
         }
-        if (main == null || worker == null) return;
-        if (!main.contains(TRACK_MARKER) || !worker.contains("colorPipRebaseTrackCache")) {
-            String tracksMain = patchMainTrackContinuity(main);
-            String tracksWorker = patchWorkerTrackContinuity(worker);
-            if (tracksMain != null && tracksWorker != null) {
-                main = tracksMain;
-                worker = tracksWorker;
-            } else {
-                Log.w("ColorPiPCC", "Bilibili track continuity anchors do not match");
-            }
-        }
-
-        // Only update the extracted executable scripts once, before Chronos starts them.
-        // The companion module's own injected font, color and background style is left intact.
-        writeIfChanged(workerPath, worker);
-        writeIfChanged(mainPath, main);
-        lastPatched = entry;
-        Log.i("ColorPiPCC", "Bilibili native subtitle layout enabled");
+        if (worker == null) return null;
+        String tracksMain = patchMainTrackContinuity(main);
+        String tracksWorker = patchWorkerTrackContinuity(worker);
+        if (tracksMain == null || tracksWorker == null) return null;
+        return new String[]{tracksMain, tracksWorker};
     }
 
     private static String patchMainTrackContinuity(String source) {
-        if (source.contains(TRACK_MARKER)) return source;
+        if (!PLAYER_VIEW.matcher(source).find() || !VECTOR.matcher(source).find()
+                || !source.contains("Pe.MOVEMENT_KEY") || !source.contains("cron.Action.moveXTo")
+                || !source.contains("cron.Action.sequence") || !source.contains("cron.Action.waitForDuration"))
+            return null;
+        if (source.contains(TRACK_MARKER))
+            return source.contains("colorPipResizeTracks(oldSize,newSize){") && source.contains("colorPipKeepTracks")
+                    ? source : null;
         // A resize refreshes the native formatter without seeking back over active comments.
         source = replaceOne(source,
                 "i.setMessageHandler(\"OnVideoSizeChanged\",t=>(this.onVideoFrameChanged(t.args,\"OnVideoSizeChanged\"),new pt))",
@@ -128,7 +139,6 @@ final class ChronosSubtitleLayout {
                         "  const sx=newSize[0]/oldSize[0], sy=newSize[1]/oldSize[1];",
                         "  if(sx===1&&sy===1)return;",
                         "  const now=this._context.dmDriver.currentTime;",
-                        "  let kept=0;",
                         "  this.forEach(view=>{",
                         "    if(!(view instanceof Pe)||view.isReleased())return;",
                         "    const layout=view.meta.layoutInfo, mode=layout.mode;",
@@ -147,15 +157,19 @@ final class ChronosSubtitleLayout {
                         "      view.removeAction(Pe.MOVEMENT_KEY);",
                         "      view.runAction(action,Pe.MOVEMENT_KEY,()=>{view.removeFromSuperView();view.release();});",
                         "    }",
-                        "    kept++;",
                         "  });",
-                        "  m.i(\"[ColorPiPTracks] retained=\"+kept+\" size=\"+newSize.join(\"x\"));",
                         "}",
                         "set superViewSize(t){this._selfBounds.size=t,"));
     }
 
     private static String patchWorkerTrackContinuity(String source) {
-        if (source.contains("colorPipRebaseTrackCache")) return source;
+        for (String dependency : new String[]{"_topCache", "_bottomCache", "_l2RCache", "_r2LCache",
+                ".cacheList", "_overlapRandomYList", ".obtainFormatter("}) {
+            if (!source.contains(dependency)) return null;
+        }
+        if (source.contains("colorPipRebaseTrackCache"))
+            return source.contains("colorPipRebaseTrackCache(sx,sy){") && source.contains("colorPipKeepTracks")
+                    ? source : null;
         // Keep native collision reservations in the same coordinate space as the retained views.
         source = replaceOne(source,
                 "onDisplayedAreaChanged(e){var l;const t=e.commonDanmakuDisplayedArea;",
@@ -184,16 +198,5 @@ final class ChronosSubtitleLayout {
         int first = source.indexOf(anchor);
         if (first < 0 || source.indexOf(anchor, first + anchor.length()) >= 0) return null;
         return source.substring(0, first) + replacement + source.substring(first + anchor.length());
-    }
-
-    private static void writeIfChanged(Path path, String updated) throws Exception {
-        if (Files.readString(path, StandardCharsets.UTF_8).equals(updated)) return;
-        Path staged = Files.createTempFile(path.getParent(), "colorpip-caption", ".tmp");
-        try {
-            Files.writeString(staged, updated, StandardCharsets.UTF_8);
-            Files.move(staged, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(staged);
-        }
     }
 }

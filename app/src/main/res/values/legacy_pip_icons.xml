@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- SystemUI may keep RemoteActions created by 1.9.2 across an APK update. -->
+    <item type="drawable" name="legacy_pip_back">@drawable/ic_ios_back</item>
+    <item type="drawable" name="legacy_pip_fwd">@drawable/ic_ios_fwd</item>
+</resources>

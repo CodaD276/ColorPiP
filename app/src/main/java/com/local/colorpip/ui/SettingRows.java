@@ -1,11 +1,11 @@
 package com.local.colorpip.ui;
 
+import com.local.colorpip.R;
+
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.PorterDuff;
-import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -40,9 +40,9 @@ public final class SettingRows {
         TextView tv = new TextView(ctx);
         tv.setText(text);
         tv.setTextColor(palette.secondaryLabel);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_FOOTNOTE);
-        tv.setTypeface(palette.fontRegular);
-        tv.setPadding(palette.dp(32), palette.dp(topPadDp), palette.dp(24), palette.dp(6));
+        tv.setTextSize(palette.type(3.1f));
+        tv.setTypeface(palette.fontSemibold);
+        tv.setPadding(palette.unit(8.4f), palette.dp(topPadDp), palette.unit(8.4f), palette.dp(6));
         return tv;
     }
 
@@ -50,7 +50,7 @@ public final class SettingRows {
         TextView tv = new TextView(ctx);
         tv.setText(text);
         tv.setTextColor(palette.secondaryLabel);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_FOOTNOTE);
+        tv.setTextSize(palette.type(3.1f));
         tv.setTypeface(palette.fontRegular);
         tv.setLineSpacing(palette.dpF(2f), 1.0f);
         tv.setPadding(palette.dp(32), palette.dp(6), palette.dp(32), palette.dp(10));
@@ -62,7 +62,7 @@ public final class SettingRows {
         sep.setBackgroundColor(palette.separator);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, palette.hairlinePx());
-        lp.leftMargin = palette.dp(16);
+        lp.leftMargin = palette.unit(4);
         sep.setLayoutParams(lp);
         return sep;
     }
@@ -70,11 +70,12 @@ public final class SettingRows {
     public static LinearLayout makeCard(Context ctx, ThemePalette palette, int bgColor) {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiDrawables.roundRect(bgColor, palette.dpF(12f), 0, 0));
+        card.setBackground(UiDrawables.roundRect(bgColor, palette.unit(5), 0, 0));
+        card.setClipToOutline(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = palette.dp(16);
-        lp.rightMargin = palette.dp(16);
+        lp.leftMargin = palette.unit(4.4f);
+        lp.rightMargin = palette.unit(4.4f);
         card.setLayoutParams(lp);
         return card;
     }
@@ -91,22 +92,22 @@ public final class SettingRows {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(palette.dp(48));
-        row.setPadding(palette.dp(16), palette.dp(10), palette.dp(16), palette.dp(10));
+        row.setPadding(palette.unit(4), palette.dp(10), palette.unit(4), palette.dp(10));
 
         LinearLayout textCol = new LinearLayout(ctx);
         textCol.setOrientation(LinearLayout.VERTICAL);
         TextView titleTv = new TextView(ctx);
         titleTv.setText(title);
         titleTv.setTextColor(palette.label);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        titleTv.setTypeface(palette.fontRegular);
+        titleTv.setTextSize(palette.type(3.8f));
+        titleTv.setTypeface(palette.fontMedium);
         textCol.addView(titleTv);
 
         if (subtitle != null && !subtitle.isEmpty()) {
             TextView subTv = new TextView(ctx);
             subTv.setText(subtitle);
             subTv.setTextColor(palette.secondaryLabel);
-            subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_FOOTNOTE);
+            subTv.setTextSize(palette.type(3.1f));
             subTv.setTypeface(palette.fontRegular);
             subTv.setLineSpacing(palette.dpF(1.5f), 1.0f);
             LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
@@ -132,55 +133,33 @@ public final class SettingRows {
         swLp.leftMargin = palette.dp(12);
         row.addView(sw, swLp);
 
+        textCol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        sw.setContentDescription(subtitle == null ? title : title + "，" + subtitle);
+        row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.setOnClickListener(v -> sw.performClick());
         card.addView(row);
         return sw;
     }
 
-    public static SeekBar addSliderRow(
-            LinearLayout card,
-            ThemePalette palette,
-            String title,
-            final String unit,
-            final int min,
-            int max,
-            int initial,
-            final IntValueCallback callback) {
-        return addSliderRow(card, palette, title, min, max, initial, initial, new ValueFormatter() {
-            @Override
-            public String format(int value) {
-                return value + unit;
-            }
-        }, false, callback);
+    static void styleSlider(SeekBar slider, ThemePalette palette, int thumbDp) {
+        int size = palette.dp(thumbDp);
+        slider.setSplitTrack(false);
+        slider.setPadding(size / 2, 0, size / 2, 0);
+        slider.setProgressTintList(ColorStateList.valueOf(palette.systemBlue));
+        slider.setProgressBackgroundTintList(ColorStateList.valueOf(palette.dark ? 0xff48596f : 0xffd8e1ed));
+        GradientDrawable thumb = UiDrawables.circle(palette.dark ? 0xfff4f8ff : Color.WHITE);
+        thumb.setSize(size, size);
+        thumb.setStroke(palette.hairlinePx(), 0x55306095);
+        slider.setThumb(thumb);
+        slider.setThumbOffset(size / 2);
     }
 
-    public static SeekBar addSliderRow(
-            LinearLayout card,
-            ThemePalette palette,
-            String title,
-            final int min,
-            final int max,
-            int initial,
-            final int defaultValue,
-            final ValueFormatter formatter,
-            final IntValueCallback callback) {
-        return addSliderRow(card, palette, title, min, max, initial, defaultValue, formatter, true, callback);
-    }
-
-    private static SeekBar addSliderRow(
-            LinearLayout card,
-            ThemePalette palette,
-            String title,
-            final int min,
-            final int max,
-            int initial,
-            final int defaultValue,
-            final ValueFormatter formatter,
-            final boolean enableTapReset,
-            final IntValueCallback callback) {
+    static void addSliderRow(LinearLayout card, ThemePalette palette, String title, int min, int max,
+                             int initial, int defaultValue, ValueFormatter formatter, IntValueCallback callback) {
         final Context ctx = card.getContext();
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(palette.dp(16), palette.dp(10), palette.dp(16), palette.dp(10));
+        row.setPadding(palette.unit(4), palette.dp(10), palette.unit(4), palette.dp(10));
 
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -189,8 +168,8 @@ public final class SettingRows {
         TextView titleTv = new TextView(ctx);
         titleTv.setText(title);
         titleTv.setTextColor(palette.label);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        titleTv.setTypeface(palette.fontRegular);
+        titleTv.setTextSize(palette.type(3.8f));
+        titleTv.setTypeface(palette.fontMedium);
         header.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView valueTv = new TextView(ctx);
@@ -205,105 +184,56 @@ public final class SettingRows {
         final SeekBar sb = new SeekBar(ctx);
         sb.setMax(max - min);
         sb.setProgress(Math.max(0, Math.min(max - min, initial - min)));
-        sb.setPadding(palette.dp(8), palette.dp(6), palette.dp(8), palette.dp(2));
-        sb.setSplitTrack(false);
-
-        GradientDrawable trackBg = UiDrawables.roundRect(palette.searchFill, palette.dpF(3f), 0, 0);
-        GradientDrawable fillBg = UiDrawables.roundRect(palette.systemBlue, palette.dpF(3f), 0, 0);
-        ClipDrawable clip = new ClipDrawable(fillBg, Gravity.START, ClipDrawable.HORIZONTAL);
-        LayerDrawable ld = new LayerDrawable(new android.graphics.drawable.Drawable[]{trackBg, clip});
-        ld.setId(0, android.R.id.background);
-        ld.setId(1, android.R.id.progress);
-        sb.setProgressDrawable(ld);
-
-        GradientDrawable thumb = new GradientDrawable();
-        thumb.setShape(GradientDrawable.OVAL);
-        thumb.setSize(palette.dp(22), palette.dp(22));
-        thumb.setColor(Color.WHITE);
-        thumb.setStroke(palette.dp(1), palette.dark ? 0x33FFFFFF : 0x22000000);
-        sb.setThumb(thumb);
-        sb.getThumb().setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
+        sb.setContentDescription(title);
+        sb.setStateDescription(valueTv.getText());
+        styleSlider(sb, palette, 20);
 
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+            private int start;
+
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 int val = min + progress;
                 valueTv.setText(formatter.format(val));
-                if (fromUser && callback != null) {
+                seekBar.setStateDescription(valueTv.getText());
+                if (fromUser && !dragging) {
                     callback.onValueChanged(val);
                 }
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {}
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                start = seekBar.getProgress();
+                dragging = true;
+            }
 
             @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-
-        if (enableTapReset) {
-            valueTv.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    int clampedDef = Math.max(min, Math.min(max, defaultValue));
-                    int curVal = min + sb.getProgress();
-                    if (curVal == clampedDef) {
-                        return;
-                    }
-                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    sb.setProgress(clampedDef - min);
-                    valueTv.setText(formatter.format(clampedDef));
-                    if (callback != null) {
-                        callback.onValueChanged(clampedDef);
-                    }
-                    Toast.makeText(ctx, "已复位为默认 " + formatter.format(clampedDef), Toast.LENGTH_SHORT).show();
-                }
-            });
-        }
-
-        row.addView(sb, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(row);
-        return sb;
-    }
-
-    public static LinearLayout addCollapsibleGroup(
-            LinearLayout card,
-            ThemePalette palette,
-            final String expandLabel,
-            final String collapseLabel) {
-        Context ctx = card.getContext();
-        final LinearLayout group = new LinearLayout(ctx);
-        group.setOrientation(LinearLayout.VERTICAL);
-        group.setVisibility(View.GONE);
-
-        final TextView toggleTv = new TextView(ctx);
-        toggleTv.setText(expandLabel);
-        toggleTv.setTextColor(palette.systemBlue);
-        toggleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_SUBHEAD);
-        toggleTv.setTypeface(palette.fontRegular);
-        toggleTv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        toggleTv.setMinimumHeight(palette.dp(44));
-        toggleTv.setPadding(palette.dp(16), palette.dp(10), palette.dp(16), palette.dp(10));
-        toggleTv.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                boolean expanded = group.getVisibility() == View.VISIBLE;
-                group.setVisibility(expanded ? View.GONE : View.VISIBLE);
-                toggleTv.setText(expanded ? expandLabel : collapseLabel);
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                dragging = false;
+                if (seekBar.getProgress() != start) callback.onValueChanged(min + seekBar.getProgress());
             }
         });
-        card.addView(toggleTv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(group, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return group;
+
+        valueTv.setOnClickListener(v -> {
+            int def = Math.max(min, Math.min(max, defaultValue));
+            if (min + sb.getProgress() == def) return;
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            sb.setProgress(def - min);
+            callback.onValueChanged(def);
+            Toast.makeText(ctx, ctx.getString(R.string.reset_value) + formatter.format(def), Toast.LENGTH_SHORT).show();
+        });
+        row.addView(sb, new LinearLayout.LayoutParams(-1, palette.dp(34)));
+        card.addView(row);
     }
 
     static void addSeekStepRow(LinearLayout card, ThemePalette palette, String title, int current,
                                java.util.function.IntConsumer save) {
-        int[] steps = {5, 10, 15, 30};
+        addDurationRow(card, palette, title, current, new int[]{5, 10, 15, 30}, 1, save);
+    }
+
+    static void addDurationRow(LinearLayout card, ThemePalette palette, String title, int current,
+                               int[] steps, int units, java.util.function.IntConsumer save) {
         int selected = java.util.Arrays.binarySearch(steps, current);
         if (selected < 0) {
             selected = -selected - 1;
@@ -312,7 +242,9 @@ public final class SettingRows {
             steps[selected] = current;
         }
         String[] labels = new String[steps.length];
-        for (int i = 0; i < steps.length; i++) labels[i] = steps[i] + " 秒";
+        for (int i = 0; i < steps.length; i++)
+            labels[i] = java.math.BigDecimal.valueOf(steps[i]).divide(java.math.BigDecimal.valueOf(units))
+                    .stripTrailingZeros().toPlainString() + card.getContext().getString(R.string.seconds);
         final int[] values = steps;
         addSegmentedRow(card, palette, title, labels, selected, index -> save.accept(values[index]));
     }
@@ -327,13 +259,13 @@ public final class SettingRows {
         Context ctx = card.getContext();
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(palette.dp(16), palette.dp(10), palette.dp(16), palette.dp(12));
+        row.setPadding(palette.unit(4), palette.dp(10), palette.unit(4), palette.dp(12));
 
         TextView titleTv = new TextView(ctx);
         titleTv.setText(title);
         titleTv.setTextColor(palette.label);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        titleTv.setTypeface(palette.fontRegular);
+        titleTv.setTextSize(palette.type(3.8f));
+        titleTv.setTypeface(palette.fontMedium);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tLp.bottomMargin = palette.dp(8);

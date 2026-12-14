@@ -8,16 +8,20 @@ public final class ThemePalette {
 
     public static final float TEXT_LARGE_TITLE = 34f;
     public static final float TEXT_HEADLINE = 17f;
-    public static final float TEXT_BODY = 17f;
-    public static final float TEXT_SUBHEAD = 15f;
-    public static final float TEXT_FOOTNOTE = 13f;
+    public static final float TEXT_BODY = 14f;
+    public static final float TEXT_SUBHEAD = 13f;
+    public static final float TEXT_FOOTNOTE = 12f;
     public static final float TEXT_CAPTION = 12f;
 
     public final boolean dark;
     public final float density;
 
     public final Typeface fontRegular;
+    public final Typeface fontMedium;
+    public final Typeface fontNav;
     public final Typeface fontSemibold;
+    public final Typeface fontSheet;
+    private final float shortDp;
     public final Typeface fontBold;
 
     public final int systemBlue;
@@ -49,68 +53,72 @@ public final class ThemePalette {
     public final int tagGreenBg;
     public final int tagOrangeBg;
 
-    private ThemePalette(boolean dark, float density) {
+    private ThemePalette(boolean dark, float density, float shortDp) {
+        this.shortDp = Math.max(320, Math.min(shortDp, 420));
         this.dark = dark;
         this.density = density;
 
         this.fontRegular = Typeface.create("sans-serif", Typeface.NORMAL);
-        this.fontSemibold = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-        this.fontBold = Typeface.create("sans-serif", Typeface.BOLD);
+        this.fontMedium = Typeface.create(fontRegular, 500, false);
+        this.fontNav = Typeface.create(fontRegular, 550, false);
+        this.fontSemibold = Typeface.create(fontRegular, 630, false);
+        this.fontSheet = Typeface.create(fontRegular, 650, false);
+        this.fontBold = Typeface.create(fontRegular, 720, false);
 
         if (dark) {
-            this.systemBlue = 0xFF0A84FF;
+            this.systemBlue = 0xFF80CEFF;
             this.systemBluePressed = 0xFF006AE0;
             this.systemGreen = 0xFF30D158;
             this.systemOrange = 0xFFFF9F0A;
             this.systemRed = 0xFFFF453A;
 
             this.label = 0xFFFFFFFF;
-            this.secondaryLabel = 0x99EBEBF5;
-            this.tertiaryLabel = 0x4DEBEBF5;
+            this.secondaryLabel = 0xFFB9CCE0;
+            this.tertiaryLabel = 0xFF97A7BE;
 
-            this.systemGroupedBackground = 0xFF000000;
-            this.secondarySystemGroupedBackground = 0xFF1C1C1E;
-            this.sheetBackground = 0xFF1C1C1E;
-            this.sheetCellBackground = 0xFF2C2C2E;
+            this.systemGroupedBackground = 0xFF0B1421;
+            this.secondarySystemGroupedBackground = 0xC91A2B40;
+            this.sheetBackground = 0xE1101F32;
+            this.sheetCellBackground = 0xF51A2C42;
             this.sheetRowHighlight = 0xFF3A3A3C;
 
-            this.separator = 0x99545458;
-            this.searchFill = 0x3D767680;
-            this.rowHighlight = 0xFF2C2C2E;
+            this.separator = 0x25C4DCFC;
+            this.searchFill = 0x16C0DFFF;
+            this.rowHighlight = 0xF51A2C42;
 
-            this.segmentedThumb = 0xFF636366;
-            this.navBarTranslucent = 0xEB000000;
+            this.segmentedThumb = 0xAC364961;
+            this.navBarTranslucent = 0xE0101F32;
             this.switchTrackOff = 0x52787880;
-            this.grabber = 0x4DEBEBF5;
+            this.grabber = 0xFF97A7BE;
 
             this.tagBlueBg = 0x2E0A84FF;
             this.tagGreenBg = 0x2E30D158;
             this.tagOrangeBg = 0x2EFF9F0A;
         } else {
-            this.systemBlue = 0xFF007AFF;
+            this.systemBlue = 0xFF005EB8;
             this.systemBluePressed = 0xFF0062D1;
             this.systemGreen = 0xFF34C759;
             this.systemOrange = 0xFFFF9500;
             this.systemRed = 0xFFFF3B30;
 
-            this.label = 0xFF000000;
-            this.secondaryLabel = 0x993C3C43;
-            this.tertiaryLabel = 0x4D3C3C43;
+            this.label = 0xFF10233B;
+            this.secondaryLabel = 0xFF49617C;
+            this.tertiaryLabel = 0xFF59718B;
 
-            this.systemGroupedBackground = 0xFFF2F2F7;
-            this.secondarySystemGroupedBackground = 0xFFFFFFFF;
-            this.sheetBackground = 0xFFF2F2F7;
+            this.systemGroupedBackground = 0xFFF0F5FA;
+            this.secondarySystemGroupedBackground = 0xD9FFFFFF;
+            this.sheetBackground = 0xE6F4F8FE;
             this.sheetCellBackground = 0xFFFFFFFF;
             this.sheetRowHighlight = 0xFFE5E5EA;
 
-            this.separator = 0x4A3C3C43;
-            this.searchFill = 0x1F767680;
+            this.separator = 0x1A1C3969;
+            this.searchFill = 0x15284977;
             this.rowHighlight = 0xFFE5E5EA;
 
-            this.segmentedThumb = 0xFFFFFFFF;
-            this.navBarTranslucent = 0xEEF2F2F7;
+            this.segmentedThumb = 0xEAFFFFFF;
+            this.navBarTranslucent = 0xE6F4F8FE;
             this.switchTrackOff = 0x29787880;
-            this.grabber = 0x4D3C3C43;
+            this.grabber = 0xFF59718B;
 
             this.tagBlueBg = 0x1A007AFF;
             this.tagGreenBg = 0x1A34C759;
@@ -122,8 +130,13 @@ public final class ThemePalette {
         int nightMask = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         boolean dark = (nightMask == Configuration.UI_MODE_NIGHT_YES);
         float density = context.getResources().getDisplayMetrics().density;
-        return new ThemePalette(dark, density);
+        Configuration config = context.getResources().getConfiguration();
+        return new ThemePalette(dark, density, Math.min(config.screenWidthDp, config.screenHeightDp));
     }
+
+    // Use a fraction of the portrait width, including in landscape.
+    public float type(float percent) { return shortDp * percent / 100f; }
+    public int unit(float percent) { return Math.round(type(percent) * density); }
 
     public int dp(int value) {
         return Math.round(value * density);

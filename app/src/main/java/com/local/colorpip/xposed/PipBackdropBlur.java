@@ -12,6 +12,10 @@ final class PipBackdropBlur {
         return Math.min(64, (int)Math.ceil(2.65f * sigma));
     }
 
+    static float androidRadius(float sigma) {
+        return Math.max(.01f, (sigma - .5f) / .57735f);
+    }
+
     // Two one-dimensional passes. Pair adjacent pixels using the texture's linear filter.
     static final class Kernel {
         final float[] taps = new float[64];
@@ -39,10 +43,6 @@ final class PipBackdropBlur {
             for (int i = 0; i < pairs; i++) taps[2*i+1] *= center;
         }
     }
-
-    // Optics always sample this field, including at the outer bevel. The original
-    // pixel is used separately when compositing the HDR delta onto the video.
-
 
     static String axisShader(String function, String sample, boolean horizontal) {
         return "uniform vec2 taps[32];uniform int pairs;uniform float centerWeight;"

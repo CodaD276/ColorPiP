@@ -20,13 +20,12 @@ public abstract class XC_MethodHook {
             throw new UnsupportedOperationException("Stub");
         }
 
-        public Object getResult() {
-            throw new UnsupportedOperationException("Stub");
-        }
+        // Test-only storage. The runtime supplies the actual hook parameter.
+        private Object result;
 
-        public void setResult(Object result) {
-            throw new UnsupportedOperationException("Stub");
-        }
+        public Object getResult() { return result; }
+
+        public void setResult(Object result) { this.result = result; }
 
         public Throwable getThrowable() {
             throw new UnsupportedOperationException("Stub");

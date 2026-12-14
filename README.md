@@ -7,7 +7,7 @@
 <p align="center">Flexible sizing, glass controls, and playback gestures for ColorOS picture-in-picture.</p>
 
 <p align="center">
-  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.9.2 preview · GPL-3.0-only</strong>
+  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.0 · GPL-3.0-only</strong>
 </p>
 
 <p align="center">
@@ -17,6 +17,22 @@
   <a href="#build-from-source">Build</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
+
+## New in 1.10.0
+
+Drag or pinch the preview on Home, then fine-tune the values in the panel below it. Choose the iOS layout to position and resize each playback control and the seek bar. Swipe the panel down to collapse it or up for more room. Choose a global or per-app profile before saving.
+
+In **Settings → PiP controls and gestures**, choose whether dragging the seek bar scales with video length or uses a fixed rate. The fixed rate ranges from 1 to 120 seconds per 100 dp of movement and defaults to 30 seconds. Skip buttons have their own interval.
+
+**Diagnostics and repair** compares the installed version with the versions reported by running processes. If a player has not started, open it and check again. To report a problem, copy the redacted summary and add the steps to reproduce it.
+
+### Language and Bilibili support
+
+ColorPiP follows the system language by default. Open **Settings → 语言** to select System default, 简体中文 or English. In Chinese, the same entry is **设置 → Language**. Android 13 and later share this selection with the system's app language setting. This preference does not affect video apps or PiP profiles.
+
+Tap the badge beside Bilibili in Apps to see the installed edition, version and support notes. The mainland client has additional player integration. HD and international editions use basic controls. Matching interfaces alone do not confirm playback. If you encounter an issue, send both app versions, the Bilibili edition and steps to reproduce it to the author. Copying version details sends nothing.
+
+ColorPiP recognizes the mainland, international and HD editions of Bilibili separately. The native Chronos subtitle patch, in-player SDR glass rendering and player-specific end-of-video detection target the mainland edition. Automatic closing via a stopped Android media session can also work on other editions, depending on their PiP and media interfaces. Enable the app’s playback overrides to customize danmaku. Danmaku that was hidden before PiP stays hidden.
 
 ## What you can do in PiP
 
@@ -29,11 +45,11 @@
 
 ## Compatibility
 
-| System | 1.9.2 preview status |
+| Environment | Verification for 1.10.0 |
 | --- | --- |
-| **ColorOS 17** | Tested on one OPPO phone running PiP2 with the sandbox, Chrome, Bilibili SDR and Dolby Vision, and YouTube HDR. Peak brightness has not been measured. |
-| **ColorOS 16** | Shared legacy PiP and PiP2 interfaces adapted. On-device testing is pending. |
-| **Other models and firmware** | Regional firmware, foldables, and additional models are pending verification. |
+| **ColorOS 17** | The release candidate was tested on one OPPO PMX110 with system PiP, process diagnostics and the mainland Bilibili 9.17.0 client. Tests covered recommended videos, closing PiP and returning to the player. |
+| **ColorOS 16** | Legacy PiP and PiP2 compatibility paths are included. Device testing is pending. |
+| **Other devices** | Results may vary across models, foldables, regional firmware and player builds. |
 
 Some rotation, gesture animations, and player integrations use PiP2-specific interfaces. Live glass sampling and HDR depend on the firmware, player, and media. Diagnostics shows the active PiP engine, settings access, and hardware corner support.
 
@@ -41,11 +57,13 @@ Some rotation, gesture animations, and player integrations use PiP2-specific int
 
 1. Install the APK from [GitHub Releases](https://github.com/CodaD276/ColorPiP/releases) and enable the module in LSPosed (Xposed API 93+).
 2. Scope **SystemUI** for window controls and the target video apps for player integration. The Android framework and launcher scopes enable their corresponding features. Scope ColorPiP itself for the in-app self-check.
-3. Restart the phone, then open the built-in PiP sandbox. Grant picture-in-picture access to target apps in Android settings.
+3. Reload affected processes using your framework’s supported method. Grant PiP access to target apps in Android settings and check the running versions in Diagnostics.
+
+**Upgrading from public 1.9.2** — Export your settings from Backup and restore, keep the file and install the signed release over the existing app.
 
 > **Migrating from an internal build**
 >
-> Export your settings JSON, uninstall the internal build, then install the public APK and import the JSON. The two builds use different certificates. Check your LSPosed scopes again after migrating.
+> Export your JSON outside the app directory and verify that it opens. Once the backup is safe, uninstall the internal build, install the public APK and restore the JSON. The two builds use different certificates. Check your LSPosed scopes again after migrating.
 
 For [bug reports](https://github.com/CodaD276/ColorPiP/issues), include the model, ColorOS version, player version, and steps to reproduce. Redact accounts, notifications, serial numbers, and private paths from screenshots and logs.
 
@@ -57,8 +75,12 @@ Use Python 3, JDK 17+, Android SDK Platform 36, and Build Tools 36.0.0. Set `JAV
 python build.py
 ```
 
-The development APK is written to `dist/ColorPiP-v1.9.2-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
+The development APK is written to `dist/ColorPiP-v1.10.0-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
+
+[Offline verification](tests/README.md)
 
 ## License
 
-Copyright © 2026 ColorPiP contributors. Distributed under the **GNU General Public License v3.0 only (GPL-3.0-only)**. When distributing the APK or a modified binary, provide the corresponding source under the terms of the license. [Full license text](LICENSE)
+Original author [CodaD276](https://github.com/CodaD276) · [Original project](https://github.com/CodaD276/ColorPiP)
+
+Copyright © 2026 CodaD276 and ColorPiP contributors. Distributed under the **GNU General Public License v3.0 only (GPL-3.0-only)**. When distributing the APK or a modified binary, provide the corresponding source under the terms of the license. [Full license text](LICENSE)

@@ -1,5 +1,7 @@
 package com.local.colorpip.xposed;
 
+import android.app.Application;
+import android.app.Instrumentation;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.graphics.Matrix;
@@ -12,6 +14,7 @@ import android.animation.ValueAnimator;
 
 import com.local.colorpip.core.PipConfig;
 import com.local.colorpip.core.PipConstants;
+import com.local.colorpip.core.ProcessProbe;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import de.robv.android.xposed.XC_MethodHook;
@@ -19,7 +22,7 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.XSharedPreferences;
 
-/** ColorOS Launcher 17.5.4. Shell owns the final handoff; Launcher owns the release. */
+/** ColorOS Launcher 17.5.4 and 17.6.4. Shell owns the final handoff; Launcher owns the release. */
 final class LauncherPipMotion {
     private Object animator;
     private long start;
@@ -34,18 +37,62 @@ final class LauncherPipMotion {
     private SurfaceControl croppedSurface;
 
     static void install(ClassLoader loader) {
+        boolean attached = false;
         try {
-            new LauncherPipMotion().bind(loader);
-        } catch (ReflectiveOperationException | LinkageError e) {
+            attached = new LauncherPipMotion().bind(loader);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             XposedBridge.log("[ColorPiP] Launcher PiP motion unavailable: " + e);
+        }
+        // An unsupported Launcher still reports the loaded build with ready=false.
+        final boolean ready = attached;
+        try {
+            XposedHelpers.findAndHookMethod(Instrumentation.class, "callApplicationOnCreate", Application.class,
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam param) {
+                            Application app = (Application) param.args[0];
+                            if (param.getThrowable() == null && "com.android.launcher".equals(app.getPackageName()))
+                                ProcessProbe.registerOnly(app, ready);
+                        }
+                    });
+        } catch (RuntimeException | LinkageError e) {
+            XposedBridge.log("[ColorPiP] Launcher diagnostics unavailable: " + e);
         }
     }
 
-    private void bind(ClassLoader loader) throws ReflectiveOperationException {
-        Class<?> pip = loader.loadClass("ama");
+    // These class names are reused by unrelated code on other Launcher builds.
+    // The factory return type and the listener owner must identify the same animator.
+    static final class Entry {
+        final Method create;
+        final Field owner;
+        final Method submit;
+        final Method draw;
+
+        private Entry(ClassLoader loader, String factory, String listener)
+                throws ReflectiveOperationException {
+            create = loader.loadClass(factory).getDeclaredMethod("a");
+            Class<?> callback = loader.loadClass(listener);
+            owner = callback.getDeclaredField("c");
+            submit = callback.getDeclaredMethod("a", RectF.class, float.class);
+            Class<?> type = create.getReturnType();
+            if (type == Object.class || type != owner.getType() || submit.getReturnType() != void.class)
+                throw new NoSuchMethodException("Inconsistent Launcher PiP types");
+            draw = type.getDeclaredMethod("l", SurfaceControl.Transaction.class, RectF.class, float.class);
+        }
+
+        static Entry resolve(ClassLoader loader) throws ReflectiveOperationException {
+            try {
+                return new Entry(loader, "kpa", "hpa");  // 17.6.4
+            } catch (ReflectiveOperationException | LinkageError mismatch) {
+                return new Entry(loader, "zla", "wla");  // 17.5.4
+            }
+        }
+    }
+
+    private boolean bind(ClassLoader loader) throws ReflectiveOperationException {
+        Entry entry = Entry.resolve(loader);
+        Class<?> pip = entry.create.getReturnType();
         Class<?> spring = pip.getSuperclass();
         Method release = spring.getDeclaredMethod("j", Context.class, PointF.class);
-        Method draw = pip.getDeclaredMethod("l", SurfaceControl.Transaction.class, RectF.class, float.class);
         Field display = pip.getDeclaredField("D"), rotation = pip.getDeclaredField("M"),
                 renderer = pip.getDeclaredField("I"), activity = pip.getDeclaredField("z");
         for (Field field : new Field[]{display,rotation,renderer,activity}) field.setAccessible(true);
@@ -58,11 +105,28 @@ final class LauncherPipMotion {
         Method rotated = renderer.getType().getDeclaredMethod("d",SurfaceControl.Transaction.class,
                 SurfaceControl.class, Rect.class, Rect.class, Rect.class, float.class, float.class, float.class);
         XSharedPreferences prefs = new XSharedPreferences(PipConstants.MODULE_PACKAGE,PipConstants.PREFS_NAME);
-        Class<?> builder = loader.loadClass("zla");
+        Class<?> builder = entry.create.getDeclaringClass();
         Field builderContext = builder.getDeclaredField("a"), component = builder.getDeclaredField("c");
         builderContext.setAccessible(true);
         component.setAccessible(true);
-        XposedBridge.hookMethod(builder.getDeclaredMethod("a"), new XC_MethodHook() {
+        // Resolve the complete contract before attaching callbacks. A missing
+        // member must not leave only half of the animation pipeline installed.
+        Method atRest = spring.getDeclaredMethod("g");
+        atRest.setAccessible(true);
+        Field running = spring.getDeclaredField("o");
+        running.setAccessible(true);
+        if (display.getType() != Matrix.class || rotation.getType() != int.class
+                || source.getType() != Rect.class || task.getType() != Rect.class
+                || leash.getType() != SurfaceControl.class || homeRect.getType() != RectF.class
+                || builderContext.getType() != Context.class
+                || running.getType() != boolean.class || atRest.getReturnType() != boolean.class
+                || activity.getType() != ActivityInfo.class || component.getType() != ActivityInfo.class)
+            throw new NoSuchFieldException("Unexpected launcher animation types");
+        RotationSpring rotationSpring = RotationSpring.resolve(spring);
+        SurfaceUpdates updates = new SurfaceUpdates(entry);
+        // The legacy bridge may return null on native attachment failure. Keep
+        // attempting all hooks, but only report a complete pipeline as ready.
+        boolean installed = XposedBridge.hookMethod(entry.create, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                 ActivityInfo info = (ActivityInfo)component.get(p.thisObject);
                 if (info == null || !PipConstants.isBiliFamilyPackage(info.packageName)) return;
@@ -74,10 +138,9 @@ final class LauncherPipMotion {
                         .setPackage(info.packageName).addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)
                         .putExtra("activity", info.name).putExtra("time", SystemClock.uptimeMillis()));
             }
-        });
-        SurfaceUpdates updates = new SurfaceUpdates(loader);
-        updates.install();
-        XposedBridge.hookMethod(release,new XC_MethodHook() {
+        }) != null;
+        installed &= updates.install();
+        installed &= XposedBridge.hookMethod(release,new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                 if (!pip.isInstance(p.thisObject)) return;
                 updates.discard();
@@ -86,6 +149,7 @@ final class LauncherPipMotion {
                 Context ctx = (Context)p.args[0];
                 prefs.reload();
                 ActivityInfo info = (ActivityInfo)activity.get(p.thisObject);
+                if (info == null) return;
                 PipConfig cfg = PipConfig.resolve(prefs,info.packageName);
                 if (!cfg.globalEnabled
                         || !ValueAnimator.areAnimatorsEnabled()) return;
@@ -104,7 +168,7 @@ final class LauncherPipMotion {
                 boolean nativeMotion = cfg.springPreset == PipConstants.SPRING_PRESET_NATIVE;
                 int turn = rotation.getInt(animator);
                 groupSurfaceUpdates = !nativeMotion;
-                slowRotation = !nativeMotion && (turn == 1 || turn == 3);
+                slowRotation = rotationSpring != null && !nativeMotion && (turn == 1 || turn == 3);
                 if (nativeMotion && croppedSurface == null) { animator = null; return; }
                 start = SystemClock.uptimeMillis();
                 // Launcher supplies px/ms. Both landscape gestures move towards the top of Home.
@@ -117,15 +181,14 @@ final class LauncherPipMotion {
 
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (animator != p.thisObject || !slowRotation) return;
-                Object sizeSpring = XposedHelpers.getObjectField(animator, "n");
-                if (sizeSpring == null) return;
-                Object force = XposedHelpers.getObjectField(sizeSpring, "t");
-                double omega = ((Number)XposedHelpers.getObjectField(force, "a")).doubleValue();
-                // Rotation and size share this native spring. Extend both by ~50%.
-                XposedHelpers.callMethod(force, "b", (float)(omega * omega * 0.44));
+                try {
+                    rotationSpring.slow(animator);
+                } catch (ReflectiveOperationException ignored) {
+                    slowRotation = false;
+                }
             }
-        });
-        XposedBridge.hookMethod(draw,new XC_MethodHook() {
+        }) != null;
+        installed &= XposedBridge.hookMethod(entry.draw,new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                 if (animator != p.thisObject) return;
                 float fraction = (float)p.args[2];
@@ -162,29 +225,64 @@ final class LauncherPipMotion {
                     ((SurfaceControl.Transaction)p.args[0]).setCrop(croppedSurface, videoCrop);
                 }
             }
-        });
-        XposedBridge.hookMethod(rotated,new XC_MethodHook() {
+        }) != null;
+        installed &= XposedBridge.hookMethod(rotated,new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
                 if (rotatedRenderer==p.thisObject) {
                     p.args[6]=(float)p.args[6]+offset[0];
                     p.args[7]=(float)p.args[7]+offset[1];
                 }
             }
-        });
-        Method atRest = spring.getDeclaredMethod("g");
-        XposedBridge.hookMethod(finished,new XC_MethodHook() {
+        }) != null;
+        installed &= XposedBridge.hookMethod(finished,new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                 if (animator == p.thisObject && updates.pending != null && Boolean.TRUE.equals(atRest.invoke(animator)))
                     updates.run();
             }
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                if (animator==p.thisObject && Boolean.FALSE.equals(XposedHelpers.getObjectField(animator,"o"))) {
+            @Override protected void afterHookedMethod(MethodHookParam p) throws IllegalAccessException {
+                if (animator == p.thisObject && !running.getBoolean(animator)) {
                     animator = null;
                     croppedSurface = null;
                 }
             }
-        });
+        }) != null;
+        XposedBridge.log("[ColorPiP] Launcher PiP motion " + (installed ? "ready " : "incomplete ")
+                + PipConstants.MODULE_VERSION_NAME + " (" + pip.getName() + ")");
+        return installed;
     }
+
+    /** Optional on launchers where the rotation spring has a different ABI. */
+    static final class RotationSpring {
+        private final Field size, force, frequency;
+        private final Method stiffness;
+
+        private RotationSpring(Class<?> spring) throws ReflectiveOperationException {
+            size = spring.getDeclaredField("n");
+            force = size.getType().getDeclaredField("t");
+            frequency = force.getType().getDeclaredField("a");
+            stiffness = force.getType().getDeclaredMethod("b", float.class);
+            if (frequency.getType() != double.class || stiffness.getReturnType() != void.class)
+                throw new NoSuchMethodException("Unexpected spring types");
+            size.setAccessible(true);
+            force.setAccessible(true);
+            frequency.setAccessible(true);
+            stiffness.setAccessible(true);
+        }
+
+        static RotationSpring resolve(Class<?> spring) {
+            try { return new RotationSpring(spring); }
+            catch (ReflectiveOperationException | SecurityException | LinkageError missing) { return null; }
+        }
+
+        void slow(Object animator) throws ReflectiveOperationException {
+            Object current = size.get(animator);
+            Object target = current == null ? null : force.get(current);
+            if (target == null) return;
+            double omega = frequency.getDouble(target);
+            stiffness.invoke(target, (float)(omega * omega * .44));
+        }
+    }
+
     /** Launcher updates X, Y and size separately during its animation callbacks.
      * Submit their latest combined pose in the traversal phase of that same vsync. */
     private final class SurfaceUpdates implements Runnable {
@@ -196,19 +294,18 @@ final class LauncherPipMotion {
         private float progress;
         private boolean scheduled, running;
 
-        SurfaceUpdates(ClassLoader loader) throws ReflectiveOperationException {
-            Class<?> listener = loader.loadClass("wla");
-            owner = listener.getDeclaredField("c");
+        SurfaceUpdates(Entry entry) throws ReflectiveOperationException {
+            owner = entry.owner;
             owner.setAccessible(true);
-            submit = listener.getDeclaredMethod("a", RectF.class, float.class);
+            submit = entry.submit;
             submit.setAccessible(true);
             Class<?> clock = android.view.Choreographer.class;
             schedule = clock.getMethod("postCallback", int.class, Runnable.class, Object.class);
             traversal = clock.getField("CALLBACK_TRAVERSAL").getInt(null);
         }
 
-        void install() {
-            XposedBridge.hookMethod(submit, new XC_MethodHook() {
+        boolean install() {
+            return XposedBridge.hookMethod(submit, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                     if (running || animator == null || !groupSurfaceUpdates || owner.get(p.thisObject) != animator) return;
                     if (!scheduled) {
@@ -220,7 +317,7 @@ final class LauncherPipMotion {
                     pending = p.thisObject;
                     p.setResult(null);
                 }
-            });
+            }) != null;
         }
 
         void discard() { pending = null; }

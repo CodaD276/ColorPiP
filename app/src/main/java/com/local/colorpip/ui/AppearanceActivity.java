@@ -1,5 +1,7 @@
 package com.local.colorpip.ui;
 
+import com.local.colorpip.R;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -17,11 +19,27 @@ abstract class AppearanceActivity extends Activity {
         prefsStore = new PrefsStore(base);
         appliedAppearance = appearance();
         int mask = PipConstants.nightMask(appliedAppearance, 0);
-        if (mask != 0) {
+        java.util.Locale locale = AppLanguage.override(base, AppLanguage.choice(base));
+        if (mask != 0 || locale != null) {
             Configuration override = new Configuration();
             override.uiMode = mask;
+            if (locale != null) override.setLocale(locale);
             applyOverrideConfiguration(override);
         }
+    }
+
+    boolean reportSave(PrefsStore.ImportResult result) {
+        if (result == PrefsStore.ImportResult.SAVED) return true;
+        String message;
+        switch (result) {
+            case SYNC_FAILED: message = getString(R.string.sync_failed); break;
+            case RESTORE_FAILED: message = getString(R.string.restore_failed); break;
+            case CHANGED: message = getString(R.string.config_changed); break;
+            case INVALID: message = getString(R.string.invalid_config); break;
+            default: message = getString(R.string.save_failed);
+        }
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
+        return result.saved();
     }
 
     int appearance() {

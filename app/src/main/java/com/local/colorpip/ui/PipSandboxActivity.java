@@ -1,5 +1,7 @@
 package com.local.colorpip.ui;
 
+import com.local.colorpip.R;
+
 import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.content.BroadcastReceiver;
@@ -46,14 +48,8 @@ import com.local.colorpip.core.PrefsStore;
  * so ColorPiP's custom -Ns / Play-Pause / +Ns controls can be tested in real time.
  */
 public final class PipSandboxActivity extends AppearanceActivity {
+    private String[] sampleDanmaku;
 
-    private static final String[] SAMPLE_DANMAKU = {
-            "前端高能弹幕测试 · 窗口自适应排版",
-            "平滑连续圆角 + iOS 物理弹簧回弹",
-            "ColorPiP 实时测试沙盒",
-            "双指捏合无级缩放 · 双击切换大小两档",
-            "单层帧率协同 · 不拖慢后台高刷画面"
-    };
 
     private ThemePalette palette;
     private volatile PipConfig liveConfig = PipConfig.defaults();
@@ -114,6 +110,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        sampleDanmaku = getResources().getStringArray(R.array.sample_danmaku);
         palette = ThemePalette.of(this);
         liveConfig = prefsStore.getGlobalConfig();
         lastTickMs = SystemClock.elapsedRealtime();
@@ -156,13 +153,22 @@ public final class PipSandboxActivity extends AppearanceActivity {
     private void buildControlOverlay(FrameLayout root) {
         controlOverlay = new LinearLayout(this);
         controlOverlay.setOrientation(LinearLayout.VERTICAL);
-        controlOverlay.setPadding(palette.dp(20), palette.dp(56), palette.dp(20), palette.dp(40));
+        controlOverlay.setBackground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x88071326, 0x00071326, 0x99071326}));
+        controlOverlay.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets safe = insets.getInsets(android.view.WindowInsets.Type.systemBars()
+                    | android.view.WindowInsets.Type.displayCutout());
+            int pad = palette.dp(16);
+            view.setPadding(safe.left + pad, safe.top + pad, safe.right + pad, safe.bottom + pad);
+            return insets;
+        });
 
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView closeBtn = makePillButton("返回设置", 0x66000000);
+        TextView closeBtn = makePillButton(getString(R.string.back_settings), 0x77345071);
         closeBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -172,7 +178,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
         topRow.addView(closeBtn);
 
         hudBadge = new TextView(this);
-        hudBadge.setText("沙盒预演 · 16:9 · 30fps");
+        hudBadge.setText(getString(R.string.sandbox_preview));
         hudBadge.setTextColor(0xDDFFFFFF);
         hudBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         hudBadge.setPadding(palette.dp(12), 0, 0, 0);
@@ -187,12 +193,12 @@ public final class PipSandboxActivity extends AppearanceActivity {
         togglesRow.setOrientation(LinearLayout.HORIZONTAL);
         togglesRow.setGravity(Gravity.CENTER);
 
-        final TextView arBtn = makePillButton("比例: 16:9", 0x77000000);
+        final TextView arBtn = makePillButton(getString(R.string.aspect_wide), 0x88345071);
         arBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 aspectMode = (aspectMode + 1) % 2;
-                arBtn.setText(aspectMode == 0 ? "比例: 16:9" : "比例: 21:9");
+                arBtn.setText(aspectMode == 0 ? getString(R.string.aspect_wide) : getString(R.string.aspect_ultra));
                 updateBadge();
                 updatePiPParams();
             }
@@ -202,7 +208,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
         arLp.rightMargin = palette.dp(10);
         togglesRow.addView(arBtn, arLp);
 
-        final TextView fpsBtn = makePillButton("模拟帧率: 30fps", 0x77000000);
+        final TextView fpsBtn = makePillButton(getString(R.string.fps_default), 0x88345071);
         fpsBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -213,7 +219,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
                 } else {
                     targetFps = 30;
                 }
-                fpsBtn.setText("模拟帧率: " + targetFps + "fps");
+                fpsBtn.setText(getString(R.string.rate_prefix) + targetFps + "fps");
                 updateBadge();
                 applySandboxSurfaceRate();
             }
@@ -222,7 +228,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
         controlOverlay.addView(togglesRow);
 
         TextView enterBtn = new TextView(this);
-        enterBtn.setText("立即进入测试画中画");
+        enterBtn.setText(getString(R.string.enter_pip));
         enterBtn.setTextColor(Color.WHITE);
         enterBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         enterBtn.setTypeface(palette.fontSemibold);
@@ -260,7 +266,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
 
     private void updateBadge() {
         if (hudBadge != null) {
-            hudBadge.setText("沙盒预演 · " + (aspectMode == 0 ? "16:9" : "21:9") + " · " + targetFps + "fps");
+            hudBadge.setText(getString(R.string.preview_prefix) + (aspectMode == 0 ? "16:9" : "21:9") + " · " + targetFps + "fps");
         }
     }
 
@@ -272,13 +278,9 @@ public final class PipSandboxActivity extends AppearanceActivity {
 
     private PictureInPictureParams buildPiPParams() {
         Rational ar = (aspectMode == 0) ? new Rational(16, 9) : new Rational(21, 9);
-        PictureInPictureParams.Builder b = new PictureInPictureParams.Builder()
-                .setAspectRatio(ar);
-        if (Build.VERSION.SDK_INT >= 31) {
-            b.setAutoEnterEnabled(true);
-            b.setSeamlessResizeEnabled(true);
-        }
-        return b.build();
+        // This canvas changes buffer size with the window. Let Shell bridge the redraw.
+        return new PictureInPictureParams.Builder().setAspectRatio(ar)
+                .setAutoEnterEnabled(true).setSeamlessResizeEnabled(false).build();
     }
 
     private void updatePiPParams() {
@@ -294,7 +296,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
             public void onPlay() {
                 advanceClock();
                 playing = true;
-                showTransient("▶ 继续播放");
+                showTransient(getString(R.string.resume));
                 publishPlaybackState();
             }
 
@@ -302,7 +304,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
             public void onPause() {
                 advanceClock();
                 playing = false;
-                showTransient("⏸ 已暂停");
+                showTransient(getString(R.string.paused));
                 publishPlaybackState();
             }
 
@@ -317,7 +319,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
             }
         });
         mediaSession.setMetadata(new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, "ColorPiP 实时测试沙盒")
+                .putString(MediaMetadata.METADATA_KEY_TITLE, getString(R.string.sample_three))
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
                 .build());
         mediaSession.setActive(true);
@@ -435,6 +437,16 @@ public final class PipSandboxActivity extends AppearanceActivity {
         private final Paint barFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF barRect = new RectF();
         private volatile boolean holderReady;
+        private final String pipLabel = getString(R.string.pip_prefix);
+        private final String radiusLabel = getString(R.string.radius_suffix);
+        private final String fullscreenLabel = getString(R.string.fullscreen_radius);
+        private final String subtitle = getString(R.string.sample_cc);
+        private String clockText;
+        private long clockSecond = -1;
+        private int clockSeeks, clockRate;
+        private int drawnWidth, drawnHeight, drawnRadius, displayShort;
+        private boolean drawnInPip;
+        private String geometryText;
 
         SandboxCanvasView() {
             super(PipSandboxActivity.this);
@@ -481,16 +493,29 @@ public final class PipSandboxActivity extends AppearanceActivity {
             }
         }
 
+        private void drawLabel(Canvas canvas, String text, int width, float baseline, float size, int color) {
+            textPaint.setColor(color);
+            textPaint.setTextSize(size);
+            float measured = textPaint.measureText(text);
+            float room = width * .94f;
+            if (measured > room) textPaint.setTextSize(size * room / measured);
+            canvas.drawText(text, width * .5f, baseline, textPaint);
+        }
+
         private void renderScene(Canvas c, int w, int h) {
             if (w <= 0 || h <= 0) {
                 return;
             }
             float tSec = playbackPositionMs / 1000f;
-            bgPaint.setShader(new LinearGradient(
-                    0f, 0f, w, h,
-                    new int[]{0xFF0B132B, 0xFF1C2541, 0xFF3A506B},
-                    null,
-                    Shader.TileMode.CLAMP));
+            boolean resized = w != drawnWidth || h != drawnHeight;
+            if (resized) {
+                drawnWidth = w;
+                drawnHeight = h;
+                android.graphics.Rect display = getWindowManager().getMaximumWindowMetrics().getBounds();
+                displayShort = Math.min(display.width(), display.height());
+                bgPaint.setShader(new LinearGradient(0f, 0f, w, h,
+                        new int[]{0xFF0B132B, 0xFF1C2541, 0xFF3A506B}, null, Shader.TileMode.CLAMP));
+            }
             c.drawRect(0f, 0f, w, h, bgPaint);
 
             // Moving geometric orbs so fps & frame smoothness are clearly visible
@@ -510,7 +535,7 @@ public final class PipSandboxActivity extends AppearanceActivity {
             textPaint.setTypeface(palette.fontBold);
             textPaint.setShadowLayer(4f, 0f, 1.5f, 0xCC000000);
             for (int i = 0; i < 3; i++) {
-                String msg = SAMPLE_DANMAKU[i];
+                String msg = sampleDanmaku[i];
                 float textW = textPaint.measureText(msg);
                 float speed = w * 0.22f + i * 28f;
                 float x = w - ((tSec * speed + i * w * 0.45f) % (w + textW + 80f));
@@ -521,38 +546,29 @@ public final class PipSandboxActivity extends AppearanceActivity {
 
             // Live PiP geometry & timer HUD at center
             boolean inPipMode = isInPictureInPictureMode();
-            int screenShort = Math.min(
-                    getResources().getDisplayMetrics().widthPixels,
-                    getResources().getDisplayMetrics().heightPixels);
-            int widthPct = screenShort > 0 ? Math.round((w * 100f) / screenShort) : 100;
-
-            long totalSec = playbackPositionMs / 1000L;
-            String timeStr = String.format("%02d:%02d / 10:00 · 定位 %d 次", totalSec / 60L, totalSec % 60L, seekCount);
-            textPaint.setColor(0xFFFFFFFF);
-            textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setTextSize(Math.max(18f, h * 0.085f));
-            PipConfig cfg = liveConfig;
-            c.drawText(
-                    (inPipMode ? ("小窗 " + widthPct + "% · 圆角 " + cfg.cornerRadiusDp + "dp · ")
-                            : ("全屏预演 · 圆角 " + cfg.cornerRadiusDp + "dp · ")) + w + "×" + h,
-                    w * 0.5f,
-                    h * 0.52f,
-                    textPaint);
-
-            textPaint.setColor(0xCCFFFFFF);
-            textPaint.setTextSize(Math.max(15f, h * 0.065f));
-            c.drawText(timeStr + " · " + targetFps + "fps", w * 0.5f, h * 0.64f, textPaint);
-
-            if (SystemClock.uptimeMillis() < transientUntilMs && !transientNote.isEmpty()) {
-                textPaint.setColor(0xFF5AC8FA);
-                textPaint.setTextSize(Math.max(20f, h * 0.09f));
-                c.drawText(transientNote, w * 0.5f, h * 0.36f, textPaint);
+            if (resized || drawnInPip != inPipMode || drawnRadius != liveConfig.cornerRadiusDp) {
+                drawnRadius = liveConfig.cornerRadiusDp;
+                drawnInPip = inPipMode;
+                int percent = Math.round(w * 100f / Math.max(1, displayShort));
+                geometryText = (inPipMode ? pipLabel + percent + radiusLabel : fullscreenLabel)
+                        + drawnRadius + "dp · " + w + "×" + h;
             }
-
-            // Simulated bottom subtitle
-            textPaint.setColor(0xFFF5F5F7);
-            textPaint.setTextSize(Math.max(15f, h * 0.068f));
-            c.drawText("中英双语测试字幕 · Subtitle Sample", w * 0.5f, h * 0.85f, textPaint);
+            long totalSec = playbackPositionMs / 1000L;
+            if (totalSec != clockSecond || clockSeeks != seekCount || clockRate != targetFps) {
+                clockSecond = totalSec;
+                clockSeeks = seekCount;
+                clockRate = targetFps;
+                clockText = getString(R.string.sandbox_time, totalSec / 60L, totalSec % 60L, seekCount)
+                        + " · " + targetFps + "fps";
+            }
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            float base = Math.min(h, w * 9f / 16f);
+            drawLabel(c, geometryText, w, h * .52f, base * .085f, 0xFFFFFFFF);
+            drawLabel(c, clockText, w, h * .64f, base * .065f, 0xCCFFFFFF);
+            if (SystemClock.uptimeMillis() < transientUntilMs && !transientNote.isEmpty()) {
+                drawLabel(c, transientNote, w, h * .36f, base * .09f, 0xFF5AC8FA);
+            }
+            drawLabel(c, subtitle, w, h * .85f, base * .068f, 0xFFF5F5F7);
             textPaint.setTextAlign(Paint.Align.LEFT);
             textPaint.setShadowLayer(0f, 0f, 0f, 0);
 

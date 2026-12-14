@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">诊断与修复</string>
+    <string name="diag_close">关闭诊断页</string>
+    <string name="diag_checking">正在检测…</string>
+    <string name="diag_framework">系统框架</string>
+    <string name="diag_framework_note">画中画探针只能证明框架有响应。运行版本以模块本次回执为准。</string>
+    <string name="diag_launcher">系统桌面</string>
+    <string name="diag_launcher_note">桌面日志只能说明曾经加载。当前版本以模块本次回执为准。</string>
+    <string name="diag_player">视频应用</string>
+    <string name="diag_player_note">应用在后台被冻结时可能无应答。打开应用后直接切回诊断页，系统会自动重新检测。</string>
+    <string name="diag_player_history">曾加载 v%1$s</string>
+    <string name="diag_matching">SystemUI 与已安装版本一致，其他进程单独核对。</string>
+    <string name="diag_actual">以本次应答的完整版本名和版本代码为准。</string>
+    <string name="diag_missing">SystemUI 已应答，缺少版本或运行状态信息。</string>
+    <string name="diag_prefs">SystemUI 无法读取配置，请检查模块授权与配置同步。</string>
+    <string name="diag_unsupported">当前系统的小窗接口未匹配。反馈时请附上系统版本。</string>
+    <string name="diag_read_only">重新检测仅读取当前状态，不会重启系统界面或设备。</string>
+    <string name="diag_repair">详细检查与修复</string>
+    <string name="diag_feedback">播放与反馈</string>
+    <string name="diag_summary">SystemUI · %1$s</string>
+    <string name="diag_running">SystemUI 运行版本</string>
+    <string name="diag_expand">展开%1$s</string>
+    <string name="diag_collapse">收起%1$s</string>
+    <string name="diag_scope">收到回执表示该进程已加载 ColorPiP。进程未运行或模块较旧也可能无应答。当前作用域勾选请在 LSPosed 中查看。</string>
+    <string name="diag_live_probe">画中画探针已响应</string>
+    <string name="diag_history">有历史加载记录</string>
+    <string name="diag_player_count">%1$d / %2$d 个应用已应答</string>
+    <string name="diag_no_reply">模块无应答</string>
+    <string name="diag_unavailable">检测不可用</string>
+    <string name="diag_timeout">检测超时</string>
+    <string name="diag_targets_timeout">读取应用列表超时</string>
+    <string name="diag_targets_unavailable">无法读取应用列表</string>
+    <string name="diag_loaded">已加载</string>
+    <string name="diag_partial">部分组件未确认就绪</string>
+    <string name="diag_ready_unknown">就绪状态未知</string>
+    <string name="diag_other_version">版本不符</string>
+    <string name="diag_version_warning">部分进程版本不符</string>
+    <string name="diag_reload_affected">SystemUI 与已安装版本一致，请查看下方标注版本不符的进程。</string>
+    <string name="diag_process_pair">系统框架 · %1$s\n系统桌面 · %2$s</string>
+</resources>

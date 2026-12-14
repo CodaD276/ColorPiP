@@ -4,8 +4,16 @@ package com.local.colorpip.core;
 public final class PipSizing {
     public static final float REFERENCE_ASPECT = 16f / 9f;
     public static final int MIN_PERCENT = 16;
+    public static final float MAX_SUBTITLE_LINE_FRACTION = .15f;
 
     private PipSizing() {}
+
+    /** min / default / max share an axis. Push only neighbours crossed by this edit. */
+    public static void moveRatio(int[] ratios, int index, int percent) {
+        int next = Math.max(MIN_PERCENT, Math.min(100, percent));
+        for (int i = 0; i < 3; i++)
+            ratios[i] = i < index ? Math.min(ratios[i], next) : i > index ? Math.max(ratios[i], next) : next;
+    }
 
     public static int[] dimensions(int displayW, int displayH, int safeW, int safeH, float aspect,
                                    float fraction, float density, float textUnit, boolean allowTiny) {
@@ -33,13 +41,20 @@ public final class PipSizing {
         return (float) Math.sqrt((double) width * height * REFERENCE_ASPECT) / shortSide;
     }
 
+    /** Relative displacement after the hold, in milliseconds. Both menus use the visible track width. */
+    public static long scrubTarget(long anchor, long duration, float dx, float width, float density,
+                                   boolean proportional, int secondsPer100Dp) {
+        double step = proportional ? (double) duration / Math.max(1f, width) : secondsPer100Dp * 10.0 / density;
+        return Math.max(0, Math.min(duration, anchor + Math.round(dx * step)));
+    }
+
     public static float overlaySp(int videoWidth, int videoHeight, float density, float fontScale,
                                   int compensation, boolean subtitle) {
         float font = Math.max(.8f, Math.min(2f, fontScale));
         float base = (subtitle ? 12f : 11f) * font;
         float reference = (subtitle ? 16f : 13f) * (compensation / (subtitle ? 140f : 150f)) * font;
         float shortSp = Math.min(videoWidth, videoHeight) / density;
-        float bound = Math.min(videoWidth / (density * (subtitle ? 9f : 10f)), shortSp * (subtitle ? .15f : .12f));
+        float bound = Math.min(videoWidth / (density * (subtitle ? 9f : 10f)), shortSp * (subtitle ? MAX_SUBTITLE_LINE_FRACTION : .12f));
         return Math.min(bound, Math.max(base, reference * Math.min(1.25f, shortSp / 145f)));
     }
 }

@@ -12,7 +12,7 @@ public final class PipGlassProfileCheck {
     }
 
     public static void main(String[] args) {
-        int[] daily = {136, 254, 100, 280, 133, 125, 96, 100, 100, 136, 73, 82, -33, 105, 100, 90};
+        int[] daily = {136, 254, 100, 280, 133, 125, 96, 100, 100, 136, 73, 82, -33, 105, 100, 75};
         check(java.util.Arrays.equals(PipGlassProfile.DEFAULT.toValues(), daily));
         check(BACKDROP_BLUR.sliderLabel(BACKDROP_BLUR.sliderPosition(BACKDROP_BLUR.defaultValue)).equals("60%"));
         for (PipGlassProfile.Control control : PipGlassProfile.Control.values()) {
@@ -42,7 +42,10 @@ public final class PipGlassProfileCheck {
             check(read(extended).percent(CONTOUR_HALO) == halo && read(extended).percent(LIGHT_ANGLE) == -33);
         }
         int[] beforeTints = java.util.Arrays.copyOf(extended, CONTOUR_HALO.ordinal() + 1);
-        check(read(beforeTints).tintGain(true) == 1f && read(beforeTints).tintGain(false) == .90f);
+        check(read(beforeTints).tintGain(true) == 1f && read(beforeTints).tintGain(false) == .75f);
+        extended[DARK_TINT.ordinal()] = 90;
+        check(read(extended).tintGain(false) == .90f && read(extended).tintGain(true) == 1f);
+        check(java.util.Arrays.equals(read(extended).toVideoValues(), beforeTints));
         extended[LIGHT_TINT.ordinal()] = 0;
         extended[DARK_TINT.ordinal()] = 200;
         check(read(extended).tintGain(true) == 0f && read(extended).tintGain(false) == 2f);

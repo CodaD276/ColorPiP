@@ -2,33 +2,31 @@ package com.local.colorpip.xposed;
 
 import com.local.colorpip.core.PipGlassProfile;
 
-import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Paint;
+import android.media.session.MediaController;
+import android.media.session.PlaybackState;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.ColorSpace;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.LayerDrawable;
 import android.hardware.HardwareBuffer;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
 import android.view.SurfaceControl;
 import android.view.ViewGroup;
-import android.view.WindowManager;
-import de.robv.android.xposed.XposedHelpers;
 
 import java.lang.reflect.Method;
 
 /** Samples only the current PiP task at the request of its visible system menu. */
 final class PipMenuCapture extends Drawable implements AutoCloseable {
     private static final String TAG = "ColorPiPMenuCapture";
-    private static final long RETRY_MS = 41;
+
     private final ViewGroup menu;
-    private final android.view.View fadingContent;
+    private final PipMenuLayer layer;
     boolean holding;
     private final SurfaceControl task;
     private final SurfaceControl controls;
@@ -38,67 +36,108 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
     private final Handler worker;
     private final PipEdgeMaterial material;
     private final CaptureApi api;
-    private Bitmap displayedFrame;
     private final Paint framePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect frameBounds = new Rect();
     private final Runnable tick = this::request;
     private PipLensGeometry geometry;
-    private int width, height, generation, misses;
-    private boolean closed, hasFrame, pending, scheduled, reported;
-    private Drawable backing, originalBackground;
-    private int originalColorMode = -1;
+    private int width, height, misses;
+    private boolean closed;
+    private final PipSampling<Sample> sampling = new PipSampling<>();
+    private MediaController media;
+    private long pausePosition, queueId;
+    private Object item;
+    private MediaController.Callback changes;
 
-    private boolean useHdrMenu(boolean hdr) {
-        if (!hdr && originalColorMode < 0) return false;
-        if (!(menu.getRootView().getLayoutParams() instanceof WindowManager.LayoutParams)) return false;
-        Object root = XposedHelpers.callMethod(menu, "getViewRootImpl");
-        if (root == null) return false;
-        WindowManager.LayoutParams params = (WindowManager.LayoutParams)menu.getRootView().getLayoutParams();
-        int mode = hdr ? ActivityInfo.COLOR_MODE_HDR : originalColorMode;
-        if (hdr && originalColorMode < 0) originalColorMode = params.getColorMode();
-        if (params.getColorMode() != mode) {
-            params.setColorMode(mode);
-            XposedHelpers.callMethod(root, "setLayoutParams", params, false);
-        }
-        if (!hdr) originalColorMode = -1;
-        return hdr;
+    private void refresh(boolean newContent) {
+        // Playback changes replace the sampling request, not the visible material.
+        if (newContent) sampling.invalidate(true);
+        else sampling.refresh();
+        misses = 0;
+        invalidateSelf();
+        schedule();
     }
 
-    PipMenuCapture(ViewGroup menu, android.view.View fadingContent, SurfaceControl task, SurfaceControl controls, int ownerUid)
+    private void unbind() {
+        if (media != null && changes != null) try { media.unregisterCallback(changes); }
+        catch (RuntimeException detached) { Log.d(TAG,"Session detached",detached); }
+        media = null;
+        changes = null;
+        item = null;
+    }
+
+    void follow(MediaController next) {
+        if (closed || next == media || (media != null && next != null
+                && media.getSessionToken().equals(next.getSessionToken()))) return;
+        unbind();
+        media = next;
+        sampling.paused = false;
+        if (media != null) try {
+            changes = new MediaController.Callback() {
+                @Override public void onPlaybackStateChanged(PlaybackState state) {
+                    if (this != changes) return;
+                    boolean wasPaused = sampling.paused;
+                    sampling.paused = state != null && state.getState() == PlaybackState.STATE_PAUSED;
+                    long position = sampling.paused ? state.getPosition() : -1;
+                    long nextId = state == null ? -1L : state.getActiveQueueItemId();
+                    if (nextId != queueId) {
+                        queueId = nextId;
+                        item = null;
+                        refresh(true);
+                    } else if (wasPaused != sampling.paused || (sampling.paused && pausePosition != position)) {
+                        refresh(false);
+                    }
+                    pausePosition = position;
+                }
+                @Override public void onMetadataChanged(android.media.MediaMetadata data) {
+                    if (this != changes) return;
+                    Object next = PipWindow.itemKey(queueId, data);
+                    // Some players repeat the same metadata for every toggle.
+                    if (data == null || !next.equals(item)) refresh(true);
+                    item = next;
+                }
+                @Override public void onSessionDestroyed() {
+                    if (this == changes) follow(null);
+                }
+            };
+            media.registerCallback(changes, ui);
+            PlaybackState state = media.getPlaybackState();
+            queueId = state == null ? -1L : state.getActiveQueueItemId();
+            item = PipWindow.itemKey(queueId, media.getMetadata());
+            sampling.paused = state != null && state.getState() == PlaybackState.STATE_PAUSED;
+            pausePosition = sampling.paused ? state.getPosition() : -1;
+        } catch (RuntimeException detached) { unbind(); }
+        refresh(true);
+    }
+    // The system owns the native HDR video. This independent capture belongs only
+    // to the menu. Keep its SDR base for refraction so glyphs and glass share white.
+    static boolean prepareLensBitmap(Bitmap capture, boolean hdr) {
+        if (!hdr) return true;
+        if (android.os.Build.VERSION.SDK_INT < 34 || !capture.hasGainmap()) return false;
+        capture.setGainmap(null);
+        return true;
+    }
+
+    PipMenuCapture(ViewGroup menu, PipMenuLayer layer, SurfaceControl task, SurfaceControl controls, int ownerUid)
             throws ReflectiveOperationException {
         this.menu = menu;
-        this.fadingContent = fadingContent;
+        this.layer = layer;
         this.task = task;
         this.controls = controls;
         this.ownerUid = ownerUid;
         this.ui = menu.getHandler();
-        this.material = new PipEdgeMaterial();
+        this.material = PipEdgeMaterial.tryCreate();
+        if (material == null) throw new UnsupportedOperationException("RuntimeShader");
         this.api = new CaptureApi();
         thread = new HandlerThread("ColorPiP menu source", android.os.Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
         worker = new Handler(thread.getLooper());
     }
 
-    // Menu-space optics belong immediately above the video and below the scrim,
-    // button material and glyphs. The menu may rebuild its background on resize.
-    private void attachBehindMenu() {
-        if (backing != null && menu.getBackground() == backing) return;
-        originalBackground = menu.getBackground();
-        if (originalBackground == null) {
-            backing = this;
-        } else {
-            menu.setBackground(null);
-            backing = new LayerDrawable(new Drawable[] { this, originalBackground });
-        }
-        menu.setBackground(backing);
-    }
-
     void update(int[] bounds, float[] roundness, int width, int height, PipGlassProfile profile) {
-        attachBehindMenu();
+        layer.bind(this);
         material.setProfile(profile);
         if (this.width != width || this.height != height) {
-            ++generation;
-            hasFrame = false;
+            sampling.invalidate(false);
             this.width = width;
             this.height = height;
             setBounds(0, 0, width, height);
@@ -107,10 +146,6 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
         geometry = PipLensGeometry.map(bounds, width, height, width, height, roundness);
         invalidateSelf();
         schedule();
-    }
-
-    boolean ownsBackground(ViewGroup view) {
-        return menu == view && backing != null && menu.getBackground() == backing;
     }
 
     void hold() {
@@ -125,22 +160,19 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
     }
 
     private void schedule() {
-        if (closed || pending || scheduled) return;
-        scheduled = true;
-        menu.postOnAnimation(tick);
+        if (sampling.schedule()) menu.postOnAnimation(tick);
     }
 
     private void request() {
-        scheduled = false;
-        if (closed || pending || !menu.isAttachedToWindow() || !task.isValid() || !controls.isValid()
-                || geometry == null || geometry.rects.length == 0) return;
-        int w = width, h = height, token = generation;
-        pending = true;
+        int token = sampling.start(menu.isAttachedToWindow() && task.isValid() && controls.isValid()
+                && geometry != null && geometry.rects.length > 0);
+        if (token < 0) return;
+        int w = width, h = height;
         worker.post(() -> {
             Sample result = null;
             try { result = api.capture(task, controls, ownerUid, w, h); }
-            catch (ReflectiveOperationException | RuntimeException unavailable) {
-                Log.d(TAG, "PiP frame inaccessible");
+            catch (ReflectiveOperationException | RuntimeException | LinkageError inaccessible) {
+                result = Sample.UNAVAILABLE;
             }
             Sample frame = result;
             ui.post(() -> publish(token, frame));
@@ -148,55 +180,61 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
     }
 
     private static final class Sample {
+        static final Sample UNAVAILABLE = new Sample(null, false);
         final Bitmap pixels;
         final boolean sdr;
         Sample(Bitmap pixels, boolean sdr) { this.pixels = pixels; this.sdr = sdr; }
     }
 
     private void publish(int token, Sample frame) {
-        pending = false;
-        if (closed) return;
-        if (token == generation) {
-            // There is at most one request in flight. A late but valid result is
-            // still the newest sample. Null may indicate newly protected content.
-            boolean gainmap = frame != null && android.os.Build.VERSION.SDK_INT >= 34 && frame.pixels.hasGainmap();
-            boolean hdrMenu = useHdrMenu(gainmap);
-            hasFrame = frame != null && (frame.sdr || hdrMenu);
-            if (hasFrame) {
-                displayedFrame = frame.pixels;
-                material.bind(displayedFrame, width, height, true);
-                if (!reported) {
-                    Log.i(TAG, "Live PiP pixels uid=" + ownerUid + " controls=" + geometry.radii.length + " sampledFace=" + (frame.sdr || hdrMenu) + " gainmappedMenu=" + hdrMenu);
-                    reported = true;
-                }
+        if (!sampling.complete(token)) {
+            schedule();
+            return;
+        }
+        try {
+            if (frame == Sample.UNAVAILABLE) { fallback("取样受限或格式未知"); return; }
+            if (frame != null && !prepareLensBitmap(frame.pixels, !frame.sdr)) {
+                fallback("HDR 增益图不可用");
+                return;
+            }
+            sampling.publish(frame);
+            if (frame != null) {
+                material.bind(frame.pixels, width, height);
+                PipOptics.report(frame.sdr ? "SDR · 系统画面" : "HDR · 原生视频 · 控件取基础画面");
                 misses = 0;
             } else {
-                displayedFrame = null;
                 ++misses;
             }
             invalidateSelf();
+        } catch (RuntimeException | LinkageError failure) {
+            fallback("当前系统不支持动态材质");
+            return;
         }
         if (misses == 0) schedule();
         else {
-            scheduled = true;
-            ui.postDelayed(tick, Math.min(500, RETRY_MS << Math.min(4, misses)));
+            int delay = PipOptics.retryDelay(misses);
+            if (delay < 0) { fallback("没有可用画面"); return; }
+            if (sampling.schedule()) ui.postDelayed(tick, delay);
         }
     }
 
+    private void fallback(String reason) {
+        sampling.disable();
+        PipOptics.report("静态玻璃 · " + reason);
+        invalidateSelf();
+    }
+
     @Override public void draw(Canvas canvas) {
-        if (!hasFrame || !canvas.isHardwareAccelerated()) return;
-        float alpha = fadingContent == null || fadingContent == menu ? 1f : fadingContent.getAlpha();
-        if (alpha <= 0) return;
-        // Present the frame that supplied all six lenses in the very same display
-        // list. Sampling only the lens would mix two different video timestamps.
-        canvas.drawBitmap(displayedFrame, null, frameBounds, framePaint);
-        if (alpha >= 1) {
-            material.draw(canvas, geometry);
-        } else {
-            int save = canvas.saveLayerAlpha(0, 0, width, height, Math.round(255*alpha));
-            material.draw(canvas, geometry);
-            canvas.restoreToCount(save);
-        }
+        Sample frame = sampling.lens();
+        if (frame == null || !canvas.isHardwareAccelerated()) return;
+        // The parent animates alpha even when paused and no new sample invalidates this display list.
+        if (getBounds().width() != width || getBounds().height() != height) return;
+        // SDR playback keeps the video and all six lenses on the same timestamp.
+        // Never cover native highlights with a task snapshot. Freeze only the
+        // lenses when paused, so independent subtitles keep updating normally.
+        if (frame.sdr && sampling.coversVideo()) canvas.drawBitmap(frame.pixels, null, frameBounds, framePaint);
+        try { material.draw(canvas, geometry); }
+        catch (RuntimeException | LinkageError unsupported) { fallback("材质绘制不可用"); }
     }
 
     @Override public void setAlpha(int alpha) {}
@@ -206,13 +244,11 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
-        displayedFrame = null;
         menu.removeCallbacks(tick);
-        useHdrMenu(false);
+        sampling.close();
+        unbind();
         ui.removeCallbacks(tick);
-        if (menu.getBackground() == backing) menu.setBackground(originalBackground);
-        backing = null;
-        originalBackground = null;
+        layer.release(this);
         worker.removeCallbacksAndMessages(null);
         thread.quitSafely();
         Log.d(TAG, "Released menu capture uid=" + ownerUid);
@@ -245,6 +281,7 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
             Method hdr;
             try { hdr = Class.forName(name + "$ScreenshotHardwareBuffer").getMethod("containsHdrLayers"); }
             catch (NoSuchMethodException missing) { hdr = null; }
+            if (hdr == null) throw new NoSuchMethodException("Unclassified task buffers");
             containsHdr = hdr;
             Class<?> shot = Class.forName(name + "$ScreenshotHardwareBuffer");
             getBuffer = shot.getMethod("getHardwareBuffer");
@@ -283,19 +320,24 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
             Object shot = capture.invoke(null, captureArgs);
             if (shot == null) return null;
             try (HardwareBuffer buffer = (HardwareBuffer)getBuffer.invoke(shot)) {
-                if (buffer == null || (boolean)containsSecure.invoke(shot)
-                        || (buffer.getUsage() & HardwareBuffer.USAGE_PROTECTED_CONTENT) != 0) return null;
+                if (buffer == null) return null;
                 ColorSpace color = (ColorSpace)getColorSpace.invoke(shot);
+                if (!PipOptics.canSample((boolean)containsSecure.invoke(shot),
+                        (buffer.getUsage() & HardwareBuffer.USAGE_PROTECTED_CONTENT) != 0, color != null))
+                    return Sample.UNAVAILABLE;
 
                 // Color gamut and dynamic range are independent. The compositor can
                 // return an SDR YouTube task in Display P3 or extended sRGB.
-                Boolean hdr = containsHdr == null ? null : (Boolean)containsHdr.invoke(shot);
-                // asBitmap retains the gain map paired with this buffer. Wrapping
-                // only the base buffer drops its extended highlights.
-                Bitmap pixels = Boolean.TRUE.equals(hdr) && android.os.Build.VERSION.SDK_INT >= 34
+                boolean hdr = (boolean)containsHdr.invoke(shot);
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    hdr |= color.equals(ColorSpace.get(ColorSpace.Named.BT2020_PQ))
+                            || color.equals(ColorSpace.get(ColorSpace.Named.BT2020_HLG));
+                }
+                // Verify that a separate SDR base actually exists before sampling HDR.
+                Bitmap pixels = hdr && android.os.Build.VERSION.SDK_INT >= 34
                         ? (Bitmap)asBitmap.invoke(shot)
                         : Bitmap.wrapHardwareBuffer(buffer, color);
-                boolean sdr = Boolean.FALSE.equals(hdr) && color != null;
+                boolean sdr = !hdr;
                 if (!reportedFormat && pixels != null) {
                     Log.i(TAG, "Task sample hdr=" + hdr + " color=" + color);
                     reportedFormat = true;

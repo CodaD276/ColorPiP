@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rc6_motion">高光动效</string>
+    <string name="rc6_loop">循环播放</string>
+    <string name="rc6_loop_note">切换组件时延续当前进度</string>
+    <string name="rc6_tap">点击播放</string>
+    <string name="rc6_tap_note">仅点到的底板播放一次</string>
+    <string name="rc6_motion_detail">仅影响 ColorPiP 内的蓝色三角底板。关闭系统动画时保留静态纹理。</string>
+    <string name="rc6_app_info">适配与独立配置</string>
+    <string name="rc6_profile_note">点应用名称可调整独立布局、播放和字幕设置。未单独设置的项目跟随全局配置。</string>
+    <string name="rc6_compat_note">点应用名旁的「特殊适配」查看适配范围及版本说明。不同版本和发行渠道的实际表现可能有差异。</string>
+    <string name="rc6_preferences">外观与行为</string>
+    <string name="rc6_more">更多</string>
+    <string name="rc6_status_hint">查看 SystemUI 运行状态</string>
+    <string name="rc6_status_update">SystemUI 仍在运行旧版</string>
+    <string name="rc6_status_off">画中画增强已关闭</string>
+    <string name="rc6_search_clear">清除搜索</string>
+    <string name="rc6_enabled">已生效</string>
+    <string name="rc6_status_disabled">已关闭</string>
+</resources>

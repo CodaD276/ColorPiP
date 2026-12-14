@@ -1,5 +1,7 @@
 package com.local.colorpip.core;
 
+import com.local.colorpip.R;
+
 import android.content.SharedPreferences;
 import java.util.Arrays;
 
@@ -10,25 +12,25 @@ public final class PipGlassProfile {
     private static final int FULL_BEVEL_PERCENT = 240;
 
     public enum Control {
-        OVERALL("glass_strength_pct", "玻璃效果总强度", 136),
-        REFRACTION_STRENGTH("glass_refraction_strength_pct", "折射强度", 168, 254),
-        REFRACTION_WIDTH("glass_refraction_width_pct", "折射宽度", 100),
-        DISPERSION_STRENGTH("glass_dispersion_strength_pct", "色散强度", 160, 280),
-        DISPERSION_WIDTH("glass_dispersion_width_pct", "色散宽度", 133),
-        SOFTNESS("glass_softness_pct", "玻璃内部柔化强度", 125),
-        BACKDROP_BLUR("glass_backdrop_blur_pct", "背景模糊", 160, 96),
-        LENS_SHOULDER("glass_lens_shoulder_pct", "折射向内过渡", 100),
-        LIGHT_BAND("glass_light_band_pct", "亮带随背景变化", 100),
-        CAPSULE_END("glass_capsule_end_pct", "进度条圆端折射增强", 136),
-        GLINT_STRENGTH("glass_glint_strength_pct", "细高光强度", 85, 73),
-        GLINT_WIDTH("glass_glint_width_pct", "细高光宽度", 100, 82),
-        LIGHT_ANGLE("glass_light_angle_deg", "边缘来光角度", -33),
-        CONTOUR_HALO("glass_contour_halo_pct", "沿轮廓拉开的光晕强度", 100, 105),
-        LIGHT_TINT("glass_light_tint_pct", "浅色滤镜不透明度", 100),
-        DARK_TINT("glass_dark_tint_pct", "深色滤镜不透明度", 100, 90);
+        OVERALL("glass_strength_pct", R.string.glass_strength, 136),
+        REFRACTION_STRENGTH("glass_refraction_strength_pct", R.string.refraction_strength, 168, 254),
+        REFRACTION_WIDTH("glass_refraction_width_pct", R.string.refraction_width, 100),
+        DISPERSION_STRENGTH("glass_dispersion_strength_pct", R.string.dispersion_strength, 160, 280),
+        DISPERSION_WIDTH("glass_dispersion_width_pct", R.string.dispersion_width, 133),
+        SOFTNESS("glass_softness_pct", R.string.glass_softness, 125),
+        BACKDROP_BLUR("glass_backdrop_blur_pct", R.string.glass_background_blur, 160, 96),
+        LENS_SHOULDER("glass_lens_shoulder_pct", R.string.bevel_transition, 100),
+        LIGHT_BAND("glass_light_band_pct", R.string.adaptive_highlights, 100),
+        CAPSULE_END("glass_capsule_end_pct", R.string.track_refraction, 136),
+        GLINT_STRENGTH("glass_glint_strength_pct", R.string.glint_strength, 85, 73),
+        GLINT_WIDTH("glass_glint_width_pct", R.string.glint_width, 100, 82),
+        LIGHT_ANGLE("glass_light_angle_deg", R.string.light_angle, -33),
+        CONTOUR_HALO("glass_contour_halo_pct", R.string.halo_strength, 100, 105),
+        LIGHT_TINT("glass_light_tint_pct", R.string.light_tint, 100),
+        DARK_TINT("glass_dark_tint_pct", R.string.dark_tint, 100, 75);
 
         public final String key;
-        public final String label;
+        public final int label;
         // Rendering, stored preferences and backup files keep their original units.
         public final int baseline;
         // Defaults can change without rescaling stored values or the slider range.
@@ -60,11 +62,11 @@ public final class PipGlassProfile {
             return formatValue(displayValue(rawAtPosition(position)));
         }
 
-        Control(String key, String label, int baseline) {
+        Control(String key, int label, int baseline) {
             this(key, label, baseline, baseline);
         }
 
-        Control(String key, String label, int baseline, int defaultValue) {
+        Control(String key, int label, int baseline, int defaultValue) {
             this.defaultValue = defaultValue;
             this.key = key;
             this.label = label;

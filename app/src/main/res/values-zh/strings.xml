@@ -22,5 +22,6 @@
     <string name="loading_apps">正在扫描支持画中画的应用…</string>
     <string name="toast_saved">已保存配置，下次进入画中画时生效</string>
     <string name="open_source_license">开源许可证</string>
-    <string name="open_source_summary">版权所有 © 2026 ColorPiP 贡献者。本软件按 GPL-3.0-only 分发，不提供担保。你可以依据下方条款修改或再分发。</string>
+    <string name="project_copyright">© 2026 %1$s 与 ColorPiP 贡献者</string>
+    <string name="open_source_summary">本软件按 GPL-3.0-only 分发，不提供担保。你可以依据下方条款修改或再分发。</string>
 </resources>

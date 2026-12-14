@@ -1,286 +1,156 @@
 package com.local.colorpip.ui;
 
-import android.app.Activity;
-import android.app.Dialog;
-import android.content.DialogInterface;
-import android.graphics.Color;
-import android.graphics.Insets;
-import android.graphics.drawable.ColorDrawable;
-import android.os.Build;
+import com.local.colorpip.R;
+
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.Window;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
-import android.view.WindowManager;
-import android.view.animation.DecelerateInterpolator;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.local.colorpip.R;
+import com.local.colorpip.core.PrefsStore;
 import com.local.colorpip.core.PipConfig;
 import com.local.colorpip.core.PipConstants;
 import com.local.colorpip.core.ShellRepairHelper;
 
+import java.util.HashMap;
 import java.util.Locale;
 
-/**
- * Per-app PiP rule configuration sheet using crash-safe SheetDialogTheme and edge-to-edge
- * DecorView guards.
- */
+/** Per-app changes stay local until the user saves the sheet. */
 public final class AppConfigSheetDialog {
 
-    public interface Callback {
-        void onSave(
-                String packageName,
-                boolean overrideEnabled,
-                int cornerDp,
-                int defaultWidthPct,
-                int seekStepSec,
-                boolean suppressHdr,
-                boolean audioGuard,
-                boolean danmakuKeep,
-                int danmakuScalePct,
-                int subtitleScalePct,
-                int danmakuArea,
-                boolean danmakuAvoidSub,
-                boolean fallbackPip);
 
-        void onClearOverride(String packageName);
-    }
-
-    private static final String[] DANMAKU_AREA_LABELS = {"全屏显示", "顶部 1/3", "顶部 1/2"};
-
-    private final Activity activity;
+    private final MainActivity activity;
     private final ThemePalette palette;
     private final AppEntry app;
     private final PipConfig current;
-    private final Callback callback;
-
-    private Dialog dialog;
+    private final PrefsStore prefs;
+    private final Bundle edits;
+    private final StudioSheet dialog;
     private boolean overrideEnabled;
-    private int cornerDp;
-    private int defaultWidthPct;
-    private int seekStepSec;
-    private boolean suppressHdr;
-    private boolean audioGuard;
-    private boolean danmakuKeep;
-    private int danmakuScalePct;
-    private int subtitleScalePct;
-    private int danmakuArea;
-    private boolean danmakuAvoidSub;
-    private boolean fallbackPip;
+    private boolean playback;
+    private final java.util.List<View> layoutFields = new java.util.ArrayList<>();
+    private final java.util.List<View> playbackFields = new java.util.ArrayList<>();
 
-    public AppConfigSheetDialog(
-            Activity activity,
-            ThemePalette palette,
-            AppEntry app,
-            PipConfig resolvedConfig,
-            Callback callback) {
+    AppConfigSheetDialog(MainActivity activity, ThemePalette palette, AppEntry app, Bundle restored) {
         this.activity = activity;
         this.palette = palette;
         this.app = app;
-        this.current = resolvedConfig;
-        this.callback = callback;
+        prefs = activity.prefsStore;
+        current = prefs.getSavedConfig(app.packageName);
+        dialog = new StudioSheet(activity, palette, app.label);
+        edits = restored == null ? new Bundle() : restored.getBundle("edits");
+        overrideEnabled = restored == null ? prefs.hasAppOverride(app.packageName) : restored.getBoolean("enabled");
+        playback = restored == null ? prefs.playbackSelected(app.packageName) : restored.getBoolean("playback");
+    }
 
-        this.overrideEnabled = resolvedConfig.hasAppOverride;
-        this.cornerDp = resolvedConfig.cornerRadiusDp;
-        this.defaultWidthPct = resolvedConfig.defaultWidthPct;
-        this.seekStepSec = resolvedConfig.seekStepSec;
-        this.suppressHdr = resolvedConfig.suppressHdrHeadroom;
-        this.audioGuard = resolvedConfig.audioFocusGuard;
-        this.danmakuKeep = resolvedConfig.danmakuKeep;
-        this.danmakuScalePct = resolvedConfig.danmakuScalePct;
-        this.subtitleScalePct = resolvedConfig.subtitleScalePct;
-        this.danmakuArea = resolvedConfig.danmakuArea;
-        this.danmakuAvoidSub = resolvedConfig.danmakuAvoidSubtitle;
-        this.fallbackPip = resolvedConfig.fallbackNativePip;
+    void saveState(Bundle out) {
+        if (!dialog.isShowing()) return;
+        Bundle state = new Bundle();
+        state.putString("pkg", app.packageName);
+        state.putString("label", app.label);
+        state.putBoolean("enabled", overrideEnabled);
+        state.putBoolean("playback", playback);
+        state.putBundle("edits", new Bundle(edits));
+        out.putBundle("appSheet", state);
+    }
+
+    void close() { dialog.dismiss(); }
+
+    private static void enable(View view, boolean enabled) {
+        view.setEnabled(enabled);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) enable(group.getChildAt(i), enabled);
+        }
+    }
+
+    private void refreshFields() {
+        for (View view : layoutFields) enable(view, overrideEnabled);
+        for (View view : playbackFields) enable(view, overrideEnabled && playback);
     }
 
     public void show() {
-        dialog = new Dialog(activity, R.style.SheetDialogTheme);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setCanceledOnTouchOutside(true);
-
-        final FrameLayout scrimRoot = new FrameLayout(activity);
-        scrimRoot.setBackgroundColor(palette.dark ? 0x8C000000 : 0x59000000);
-        scrimRoot.setAlpha(0f);
-
-        final LinearLayout sheet = new LinearLayout(activity);
-        sheet.setOrientation(LinearLayout.VERTICAL);
-        sheet.setBackground(UiDrawables.topRoundedRect(palette.sheetBackground, palette.dp(16)));
-        sheet.setClickable(true);
-
-        final ScrollView scroll = new ScrollView(activity);
-
-        scrimRoot.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-            @Override
-            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                int topInset;
-                int navBottom;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
-                    topInset = sys.top;
-                    navBottom = sys.bottom;
-                } else {
-                    topInset = insets.getSystemWindowInsetTop();
-                    navBottom = insets.getSystemWindowInsetBottom();
-                }
-                v.setPadding(0, topInset + palette.dp(32), 0, 0);
-                scroll.setPadding(0, 0, 0, navBottom + palette.dp(20));
-                scroll.setClipToPadding(false);
-                return insets;
-            }
-        });
-
-        scrimRoot.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dismissAnimated(sheet, scrimRoot);
-            }
-        });
-
-        View grabber = new View(activity);
-        grabber.setBackground(UiDrawables.roundRect(palette.grabber, palette.dpF(2.5f), 0, 0));
-        LinearLayout.LayoutParams grabLp = new LinearLayout.LayoutParams(palette.dp(36), palette.dp(5));
-        grabLp.gravity = Gravity.CENTER_HORIZONTAL;
-        grabLp.topMargin = palette.dp(8);
-        grabLp.bottomMargin = palette.dp(4);
-        sheet.addView(grabber, grabLp);
-
-        sheet.addView(buildTopBar(sheet, scrimRoot), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, palette.dp(46)));
-
-        View hairline = new View(activity);
-        hairline.setBackgroundColor(palette.separator);
-        sheet.addView(hairline, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, palette.hairlinePx()));
-
-        LinearLayout body = new LinearLayout(activity);
-        body.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout body = dialog.content();
 
         // Card 1: Per-app override toggle
         LinearLayout cardEnable = SettingRows.makeCard(activity, palette, palette.sheetCellBackground);
         SettingRows.addSwitchRow(
                 cardEnable,
                 palette,
-                "启用该应用独立配置",
-                "开启后以下参数将覆盖全局默认画中画设定",
+                activity.getString(R.string.app_custom),
+                activity.getString(R.string.app_custom_note),
                 overrideEnabled,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        overrideEnabled = value;
-                    }
-                });
+                value -> { overrideEnabled = value; refreshFields(); });
+        if (!prefs.playbackSelected(app.packageName)) {
+            cardEnable.addView(SettingRows.insetSeparator(activity, palette));
+            SettingRows.addSwitchRow(cardEnable, palette, activity.getString(R.string.app_playback), activity.getString(R.string.app_playback_note),
+                    playback, value -> { playback = value; refreshFields(); });
+            layoutFields.add(cardEnable.getChildAt(cardEnable.getChildCount() - 1));
+        }
         body.addView(SettingRows.sectionHeader(activity, palette, app.packageName, 14));
         body.addView(cardEnable);
 
         // Card 2: Window geometry & controls
         DisplayMetrics dm = activity.getResources().getDisplayMetrics();
         final int shortEdgePx = Math.min(dm.widthPixels, dm.heightPixels);
-        body.addView(SettingRows.sectionHeader(activity, palette, "窗口与播放控制", 16));
+        body.addView(SettingRows.sectionHeader(activity, palette, activity.getString(R.string.window_playback), 16));
         LinearLayout cardWin = SettingRows.makeCard(activity, palette, palette.sheetCellBackground);
-        SettingRows.addSliderRow(cardWin, palette, "小窗圆角半径", 0, 36, cornerDp,
+        SettingRows.addSliderRow(cardWin, palette, activity.getString(R.string.corner_radius), 0, 36, edits.getInt(PipConstants.SUFFIX_CORNER_DP, current.cornerRadiusDp),
                 PipConstants.DEFAULT_CORNER_RADIUS_DP,
-                new SettingRows.ValueFormatter() {
-                    @Override
-                    public String format(int value) {
-                        return value + " dp · " + palette.dp(value) + "px";
-                    }
-                },
-                new SettingRows.IntValueCallback() {
-                    @Override
-                    public void onValueChanged(int value) {
-                        cornerDp = value;
-                    }
-                });
+                value -> value + " dp · " + palette.dp(value) + "px",
+                value -> edits.putInt(PipConstants.SUFFIX_CORNER_DP, value));
         cardWin.addView(SettingRows.insetSeparator(activity, palette));
-        SettingRows.addSliderRow(cardWin, palette, "默认开启宽度", PipConstants.MIN_DEFAULT_WIDTH,
-                PipConstants.MAX_DEFAULT_WIDTH, defaultWidthPct,
+        SettingRows.addSliderRow(cardWin, palette, activity.getString(R.string.start_width), current.minWidthPct,
+                current.maxWidthPct, edits.getInt(PipConstants.SUFFIX_DEFAULT_WIDTH_PCT, current.defaultWidthPct),
                 PipConstants.DEFAULT_WIDTH_PCT,
-                new SettingRows.ValueFormatter() {
-                    @Override
-                    public String format(int value) {
-                        return value + "% · " + Math.round(shortEdgePx * (value / 100f)) + "px";
-                    }
-                },
-                new SettingRows.IntValueCallback() {
-                    @Override
-                    public void onValueChanged(int value) {
-                        defaultWidthPct = value;
-                    }
-                });
+                value -> value + "% · " + Math.round(shortEdgePx * (value / 100f)) + "px",
+                value -> edits.putInt(PipConstants.SUFFIX_DEFAULT_WIDTH_PCT, value));
         cardWin.addView(SettingRows.insetSeparator(activity, palette));
-        SettingRows.addSeekStepRow(cardWin, palette, "快进 / 快退步长", seekStepSec, seconds -> seekStepSec = seconds);
+        int firstPlaybackRow = cardWin.getChildCount();
+        SettingRows.addSeekStepRow(cardWin, palette, activity.getString(R.string.skip_step), edits.getInt(PipConstants.SUFFIX_SEEK_STEP_SEC, current.seekStepSec), seconds -> edits.putInt(PipConstants.SUFFIX_SEEK_STEP_SEC, seconds));
         cardWin.addView(SettingRows.insetSeparator(activity, palette));
         SettingRows.addSwitchRow(
                 cardWin,
                 palette,
-                "小窗音频防打断",
-                "画中画播放时忽略其他应用抢占音频焦点造成的自动暂停",
-                audioGuard,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        audioGuard = value;
-                    }
-                });
+                activity.getString(R.string.audio_focus_guard),
+                activity.getString(R.string.audio_guard_note),
+                edits.getBoolean(PipConstants.SUFFIX_AUDIO_GUARD, current.audioFocusGuard),
+                value -> edits.putBoolean(PipConstants.SUFFIX_AUDIO_GUARD, value));
         cardWin.addView(SettingRows.insetSeparator(activity, palette));
         SettingRows.addSwitchRow(
                 cardWin,
                 palette,
-                "小窗压低 HDR 峰值提亮",
-                "全屏保持完整 HDR/杜比视界；进入小窗时限制过亮峰值以省电护眼",
-                suppressHdr,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        suppressHdr = value;
-                    }
-                });
+                activity.getString(R.string.hdr_limit),
+                activity.getString(R.string.hdr_limit_note),
+                edits.getBoolean(PipConstants.SUFFIX_SUPPRESS_HDR, current.suppressHdrHeadroom),
+                value -> edits.putBoolean(PipConstants.SUFFIX_SUPPRESS_HDR, value));
+        for (int i = 0; i < cardWin.getChildCount(); i++)
+            (i < firstPlaybackRow ? layoutFields : playbackFields).add(cardWin.getChildAt(i));
         body.addView(cardWin);
 
         // Card 3: Native PiP takeover, subtitles & smart-collapsible danmaku controls
-        body.addView(SettingRows.sectionHeader(activity, palette, "接管、字幕与弹幕", 16));
+        body.addView(SettingRows.sectionHeader(activity, palette, activity.getString(R.string.app_takeover), 16));
         LinearLayout cardDm = SettingRows.makeCard(activity, palette, palette.sheetCellBackground);
         SettingRows.addSwitchRow(
                 cardDm,
                 palette,
-                "一键接管为原生画中画",
-                "播放视频时使用系统小窗，听视频时不弹窗。首次为其他播放器开启后，请重启该播放器。",
-                fallbackPip,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        fallbackPip = value;
-                    }
-                });
+                activity.getString(R.string.native_pip),
+                activity.getString(R.string.native_pip_note),
+                edits.getBoolean(PipConstants.SUFFIX_FALLBACK_PIP, current.fallbackNativePip),
+                value -> edits.putBoolean(PipConstants.SUFFIX_FALLBACK_PIP, value));
         cardDm.addView(SettingRows.insetSeparator(activity, palette));
-        SettingRows.addSliderRow(cardDm, palette, "小窗字幕字号补偿", 80, 240, subtitleScalePct,
+        SettingRows.addSliderRow(cardDm, palette, activity.getString(R.string.subtitle_scale), 80, 240, edits.getInt(PipConstants.SUFFIX_SUBTITLE_SCALE_PCT, current.subtitleScalePct),
                 PipConstants.DEFAULT_SUBTITLE_SCALE_PCT,
-                new SettingRows.ValueFormatter() {
-                    @Override
-                    public String format(int value) {
-                        return value + "%";
-                    }
-                },
-                new SettingRows.IntValueCallback() {
-                    @Override
-                    public void onValueChanged(int value) {
-                        subtitleScalePct = value;
-                    }
-                });
+                value -> value + "%",
+                value -> edits.putInt(PipConstants.SUFFIX_SUBTITLE_SCALE_PCT, value));
 
         String pkgLower = app.packageName != null ? app.packageName.toLowerCase(Locale.ROOT) : "";
         boolean isDanmakuApp = PipConstants.isBiliFamilyPackage(app.packageName)
@@ -288,9 +158,9 @@ public final class AppConfigSheetDialog {
                 || pkgLower.contains("dandan")
                 || pkgLower.contains("kazumi")
                 || pkgLower.contains("ani")
-                || (current.hasAppOverride && (current.danmakuScalePct != PipConstants.DEFAULT_DANMAKU_SCALE_PCT
+                || (current.danmakuScalePct != PipConstants.DEFAULT_DANMAKU_SCALE_PCT
                 || current.danmakuArea != PipConstants.DEFAULT_DANMAKU_AREA
-                || !current.danmakuKeep));
+                || !current.danmakuKeep);
 
         final LinearLayout danmakuGroup = new LinearLayout(activity);
         danmakuGroup.setOrientation(LinearLayout.VERTICAL);
@@ -298,57 +168,32 @@ public final class AppConfigSheetDialog {
         SettingRows.addSwitchRow(
                 danmakuGroup,
                 palette,
-                "画中画保留弹幕与字幕",
-                "阻止进入原生画中画时自动隐藏弹幕与字幕层",
-                danmakuKeep,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        danmakuKeep = value;
-                    }
-                });
+                activity.getString(R.string.keep_comments),
+                activity.getString(R.string.keep_comments_note),
+                edits.getBoolean(PipConstants.SUFFIX_DANMAKU_KEEP, current.danmakuKeep),
+                value -> edits.putBoolean(PipConstants.SUFFIX_DANMAKU_KEEP, value));
         danmakuGroup.addView(SettingRows.insetSeparator(activity, palette));
-        SettingRows.addSliderRow(danmakuGroup, palette, "小窗弹幕字号补偿", 80, 240, danmakuScalePct,
+        SettingRows.addSliderRow(danmakuGroup, palette, activity.getString(R.string.comment_scale), 80, 260, edits.getInt(PipConstants.SUFFIX_DANMAKU_SCALE_PCT, current.danmakuScalePct),
                 PipConstants.DEFAULT_DANMAKU_SCALE_PCT,
-                new SettingRows.ValueFormatter() {
-                    @Override
-                    public String format(int value) {
-                        return value + "%";
-                    }
-                },
-                new SettingRows.IntValueCallback() {
-                    @Override
-                    public void onValueChanged(int value) {
-                        danmakuScalePct = value;
-                    }
-                });
+                value -> value + "%",
+                value -> edits.putInt(PipConstants.SUFFIX_DANMAKU_SCALE_PCT, value));
         danmakuGroup.addView(SettingRows.insetSeparator(activity, palette));
-        SettingRows.addSegmentedRow(danmakuGroup, palette, "小窗弹幕显示区域上限", DANMAKU_AREA_LABELS, danmakuArea,
-                new IosSegmentedControl.OnSegmentSelectedListener() {
-                    @Override
-                    public void onSegmentSelected(int index) {
-                        danmakuArea = index;
-                    }
-                });
+        SettingRows.addSegmentedRow(danmakuGroup, palette, activity.getString(R.string.comment_area), activity.getResources().getStringArray(R.array.danmaku_area_labels), edits.getInt(PipConstants.SUFFIX_DANMAKU_AREA, current.danmakuArea),
+                index -> edits.putInt(PipConstants.SUFFIX_DANMAKU_AREA, index));
         danmakuGroup.addView(SettingRows.insetSeparator(activity, palette));
         SettingRows.addSwitchRow(
                 danmakuGroup,
                 palette,
-                "避让底部字幕",
-                "进入小窗后自动隐藏底部弹幕，避免遮挡字幕与主角",
-                danmakuAvoidSub,
-                new SettingRows.BoolValueCallback() {
-                    @Override
-                    public void onValueChanged(boolean value) {
-                        danmakuAvoidSub = value;
-                    }
-                });
+                activity.getString(R.string.avoid_subtitles),
+                activity.getString(R.string.avoid_subtitles_note),
+                edits.getBoolean(PipConstants.SUFFIX_DANMAKU_AVOID_SUB, current.danmakuAvoidSubtitle),
+                value -> edits.putBoolean(PipConstants.SUFFIX_DANMAKU_AVOID_SUB, value));
 
         if (!isDanmakuApp) {
             danmakuGroup.setVisibility(View.GONE);
             cardDm.addView(SettingRows.insetSeparator(activity, palette));
             final TextView toggleTv = new TextView(activity);
-            toggleTv.setText("展开弹幕高级调节 ▾");
+            toggleTv.setText(activity.getString(R.string.expand_comments));
             toggleTv.setTextColor(palette.systemBlue);
             toggleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_SUBHEAD);
             toggleTv.setTypeface(palette.fontRegular);
@@ -360,7 +205,7 @@ public final class AppConfigSheetDialog {
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     boolean expanded = danmakuGroup.getVisibility() == View.VISIBLE;
                     danmakuGroup.setVisibility(expanded ? View.GONE : View.VISIBLE);
-                    toggleTv.setText(expanded ? "展开弹幕高级调节 ▾" : "收起弹幕高级调节 ▴");
+                    toggleTv.setText(expanded ? activity.getString(R.string.expand_comments) : activity.getString(R.string.collapse_comments));
                 }
             });
             cardDm.addView(toggleTv, new LinearLayout.LayoutParams(
@@ -369,243 +214,39 @@ public final class AppConfigSheetDialog {
         cardDm.addView(danmakuGroup, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        playbackFields.add(cardDm);
+        refreshFields();
         body.addView(cardDm);
-        body.addView(SettingRows.sectionFooter(
-                activity,
-                palette,
-                "开启后无需手动关闭应用自带的悬浮窗或后台播放设置；退出即丝滑进入原生画中画，点击小窗或应用图标即可按原进度无缝返回。"));
-
-        // Card 4: Quick Maintenance Actions
+        dialog.submit(activity.getString(R.string.done), true, () -> save(false));
         if (!PipConstants.MODULE_PACKAGE.equals(app.packageName)) {
-            body.addView(SettingRows.sectionHeader(activity, palette, "快捷操作", 10));
-            LinearLayout cardAct = SettingRows.makeCard(activity, palette, palette.sheetCellBackground);
-            TextView reloadBtn = new TextView(activity);
-            reloadBtn.setText("保存并强停重载该应用");
-            reloadBtn.setTextColor(palette.systemBlue);
-            reloadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-            reloadBtn.setTypeface(palette.fontSemibold);
-            reloadBtn.setGravity(Gravity.CENTER);
-            reloadBtn.setMinimumHeight(palette.dp(46));
-            reloadBtn.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    dialog.dismiss();
-                    callback.onSave(
-                            app.packageName,
-                            overrideEnabled,
-                            cornerDp,
-                            defaultWidthPct,
-                            seekStepSec,
-                            suppressHdr,
-                            audioGuard,
-                            danmakuKeep,
-                            danmakuScalePct,
-                            subtitleScalePct,
-                            danmakuArea,
-                            danmakuAvoidSub,
-                            fallbackPip);
-                    new Thread(new Runnable() {
-                        @Override
-                        public void run() {
-                            final ShellRepairHelper.CmdResult res =
-                                    ShellRepairHelper.forceStopPackage(app.packageName);
-                            new Handler(Looper.getMainLooper()).post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (res.ok) {
-                                        Toast.makeText(activity,
-                                                "已保存并强停重载 " + app.label, Toast.LENGTH_SHORT).show();
-                                    } else {
-                                        Toast.makeText(activity,
-                                                "已保存（无 Root 强停权限，请手动强停重载）", Toast.LENGTH_SHORT).show();
-                                        ShellRepairHelper.openAppDetailsSettings(activity, app.packageName);
-                                    }
-                                }
-                            });
-                        }
-                    }, "ColorPiP-Reload").start();
-                }
-            });
-            cardAct.addView(reloadBtn, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-            if (overrideEnabled || current.hasAppOverride) {
-                cardAct.addView(SettingRows.insetSeparator(activity, palette));
-                TextView clearBtn = new TextView(activity);
-                clearBtn.setText("清除独立配置（恢复跟随全局）");
-                clearBtn.setTextColor(palette.systemRed);
-                clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-                clearBtn.setTypeface(palette.fontRegular);
-                clearBtn.setGravity(Gravity.CENTER);
-                clearBtn.setMinimumHeight(palette.dp(46));
-                clearBtn.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                        dialog.dismiss();
-                        callback.onClearOverride(app.packageName);
-                    }
-                });
-                cardAct.addView(clearBtn, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            }
-            body.addView(cardAct);
+            dialog.submit(activity.getString(R.string.save_reload), false, () -> save(true));
         }
-
-        scroll.addView(body);
-        sheet.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        sheetLp.gravity = Gravity.BOTTOM;
-        scrimRoot.addView(sheet, sheetLp);
-
-        sheet.setTranslationY(palette.dp(300));
-        dialog.setContentView(scrimRoot);
-        configureDialogWindow(dialog.getWindow());
-        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
-            @Override
-            public void onShow(DialogInterface d) {
-                configureDialogWindow(dialog.getWindow());
-                scrimRoot.animate().alpha(1f).setDuration(220).start();
-                sheet.animate()
-                        .translationY(0f)
-                        .setDuration(280)
-                        .setInterpolator(new DecelerateInterpolator(1.6f))
-                        .start();
-            }
-        });
         dialog.show();
     }
 
-    private View buildTopBar(final View sheet, final View scrimRoot) {
-        FrameLayout bar = new FrameLayout(activity);
-        bar.setPadding(palette.dp(8), 0, palette.dp(8), 0);
-
-        TextView btnCancel = new TextView(activity);
-        btnCancel.setText(R.string.btn_cancel);
-        btnCancel.setTextColor(palette.systemBlue);
-        btnCancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        btnCancel.setTypeface(palette.fontRegular);
-        btnCancel.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        btnCancel.setPadding(palette.dp(8), 0, palette.dp(12), 0);
-        btnCancel.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dismissAnimated(sheet, scrimRoot);
-            }
-        });
-        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        clp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-        bar.addView(btnCancel, clp);
-
-        TextView titleTv = new TextView(activity);
-        titleTv.setText(app.label);
-        titleTv.setTextColor(palette.label);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_HEADLINE);
-        titleTv.setTypeface(palette.fontSemibold);
-        titleTv.setSingleLine(true);
-        titleTv.setEllipsize(TextUtils.TruncateAt.END);
-        titleTv.setMaxWidth(palette.dp(200));
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.gravity = Gravity.CENTER;
-        bar.addView(titleTv, tlp);
-
-        TextView btnDone = new TextView(activity);
-        btnDone.setText(R.string.btn_done);
-        btnDone.setTextColor(palette.systemBlue);
-        btnDone.setTextSize(TypedValue.COMPLEX_UNIT_SP, ThemePalette.TEXT_BODY);
-        btnDone.setTypeface(palette.fontSemibold);
-        btnDone.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-        btnDone.setPadding(palette.dp(12), 0, palette.dp(8), 0);
-        btnDone.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                dialog.dismiss();
-                callback.onSave(
-                        app.packageName,
-                        overrideEnabled,
-                        cornerDp,
-                        defaultWidthPct,
-                        seekStepSec,
-                        suppressHdr,
-                        audioGuard,
-                        danmakuKeep,
-                        danmakuScalePct,
-                        subtitleScalePct,
-                        danmakuArea,
-                        danmakuAvoidSub,
-                        fallbackPip);
-            }
-        });
-        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        dlp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        bar.addView(btnDone, dlp);
-
-        return bar;
+    private boolean save(boolean reload) {
+        HashMap<String, Object> changes = new HashMap<>();
+        for (String key : edits.keySet()) changes.put(key, edits.get(key));
+        PrefsStore.ImportResult result = prefs.saveAppOverride(app.packageName, overrideEnabled, playback, changes);
+        if (!activity.reportSave(result)) return false;
+        activity.layoutChanged();
+        if (result == PrefsStore.ImportResult.SYNC_FAILED) return true;
+        if (!reload) {
+            Toast.makeText(activity, activity.getString(R.string.saved), Toast.LENGTH_SHORT).show();
+            return true;
+        }
+        new Thread(() -> {
+            ShellRepairHelper.CmdResult stopped = ShellRepairHelper.forceStopPackage(app.packageName);
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (activity.isDestroyed() || activity.isFinishing()) return;
+                if (stopped.ok) {
+                    Toast.makeText(activity, activity.getString(R.string.saved_reloaded) + app.label, Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(activity, activity.getString(R.string.saved_manual), Toast.LENGTH_SHORT).show();
+                    ShellRepairHelper.openAppDetailsSettings(activity, app.packageName);
+                }
+            });
+        }, "ColorPiP-Reload").start();
+        return true;
     }
-
-    private void dismissAnimated(final View sheet, View scrimRoot) {
-        scrimRoot.animate().alpha(0f).setDuration(180).start();
-        sheet.animate()
-                .translationY(palette.dp(320))
-                .setDuration(200)
-                .withEndAction(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (dialog != null && dialog.isShowing()) {
-                            dialog.dismiss();
-                        }
-                    }
-                })
-                .start();
-    }
-
-    @SuppressWarnings("deprecation")
-    private void configureDialogWindow(Window window) {
-        if (window == null) {
-            return;
-        }
-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
-                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
-                | WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(Color.TRANSPARENT);
-
-        WindowManager.LayoutParams lp = window.getAttributes();
-        if (lp != null) {
-            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
-            lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
-            lp.dimAmount = 0f;
-            if (Build.VERSION.SDK_INT >= 30) {
-                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-            }
-            window.setAttributes(lp);
-        }
-
-        if (Build.VERSION.SDK_INT >= 29) {
-            window.setStatusBarContrastEnforced(false);
-            window.setNavigationBarContrastEnforced(false);
-        }
-        View decor = window.peekDecorView();
-        if (Build.VERSION.SDK_INT >= 30 && decor != null) {
-            window.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(palette.dark ? 0 : mask, mask);
-            }
-        }
-    }
-
 }

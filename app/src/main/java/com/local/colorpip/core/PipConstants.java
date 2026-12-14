@@ -10,11 +10,14 @@ public final class PipConstants {
 
     public static final String MODULE_PACKAGE = "com.local.colorpip";
     public static final String SYSTEMUI_PACKAGE = "com.android.systemui";
+    public static final String BILI_HD_PACKAGE = "tv.danmaku.bilibilihd";
+    public static final String BILI_IN_PACKAGE = "com.bilibili.app.in";
     public static final String BILI_PACKAGE = "tv.danmaku.bili";
+    public static final String ACTION_PIP_CLOSED = MODULE_PACKAGE + ".PIP_CLOSED";
     public static final String ACTION_PIP_ENTRY_COMMITTED = MODULE_PACKAGE + ".PIP_ENTRY_COMMITTED";
     public static final String PREFS_NAME = "colorpip_prefs";
-    public static final int MODULE_VERSION_CODE = 105;
-    public static final String MODULE_VERSION_NAME = "1.9.2";
+    public static final int MODULE_VERSION_CODE = 113;
+    public static final String MODULE_VERSION_NAME = "1.10.0";
 
     public static final String KEY_APPEARANCE = "appearance_mode";
     public static final String KEY_MENU_APPEARANCE = "menu_appearance_mode";
@@ -46,6 +49,9 @@ public final class PipConstants {
     public static final String KEY_CUSTOM_MENU_SEEK = "custom_menu_seek";
     public static final String KEY_SCRUB_MODE = "scrub_mode";
     public static final int DEFAULT_SCRUB_MODE = 1; // Fraction of full duration
+    public static final String KEY_SCRUB_SEC_PER_100_DP = "scrub_sec_per_100_dp";
+    public static final int DEFAULT_SCRUB_SEC_PER_100_DP = 30; // Original 300 ms/dp
+    public static final int MAX_SCRUB_SEC_PER_100_DP = 120;
     public static final String KEY_SEEK_STEP_SEC = "seek_step_sec";
     public static final String KEY_FRAME_RATE_SYNERGY = "frame_rate_synergy";
     public static final String KEY_SUPPRESS_HDR_HEADROOM = "suppress_hdr_headroom";
@@ -73,8 +79,6 @@ public final class PipConstants {
     // Global defaults
     public static final boolean DEFAULT_GLOBAL_ENABLED = true;
     public static final int DEFAULT_CORNER_RADIUS_DP = 26;
-    public static final int MIN_DEFAULT_WIDTH = 45;
-    public static final int MAX_DEFAULT_WIDTH = 92;
     public static final int DEFAULT_WIDTH_PCT = 58;
     public static final int DEFAULT_MIN_WIDTH_PCT = 58;
     public static final int DEFAULT_MAX_WIDTH_PCT = 92;
@@ -126,7 +130,6 @@ public final class PipConstants {
     public static final String ACTION_CONFIG_CHANGED = "com.local.colorpip.action.CONFIG_CHANGED";
     public static final String EXTRA_CHANGED_KEY = "changed_key";
     public static final String ACTION_DIAG_PING = "com.local.colorpip.action.DIAG_PING";
-    public static final String EXTRA_RESET_REMEMBERED_SIZE = "reset_remembered_size";
 
     public static String appKey(String pkg, String suffix) {
         return PREFIX_APP + pkg + suffix;
@@ -134,8 +137,8 @@ public final class PipConstants {
 
     public static boolean isBiliFamilyPackage(String pkg) {
         return BILI_PACKAGE.equals(pkg)
-                || "com.bilibili.app.in".equals(pkg)
-                || "tv.danmaku.bilibilihd".equals(pkg);
+                || BILI_IN_PACKAGE.equals(pkg)
+                || BILI_HD_PACKAGE.equals(pkg);
     }
 
     public static boolean isUtilityActivity(String name) {

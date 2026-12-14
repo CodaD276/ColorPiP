@@ -25,7 +25,6 @@ public final class IosSegmentedControl extends FrameLayout {
     private final View thumbView;
     private final LinearLayout labelsRow;
     private final List<TextView> segmentViews = new ArrayList<>();
-    private final List<View> dividers = new ArrayList<>();
 
     private int selectedIndex;
     private OnSegmentSelectedListener listener;
@@ -35,16 +34,15 @@ public final class IosSegmentedControl extends FrameLayout {
         this.palette = palette;
         this.selectedIndex = initialIndex;
 
-        int pad = palette.dp(2);
+        int pad = palette.dp(4);
         setPadding(pad, pad, pad, pad);
-        setBackground(UiDrawables.roundRect(palette.searchFill, palette.dp(9), 0, 0));
+        setBackground(UiDrawables.roundRect(palette.searchFill, palette.dp(19), 0, 0));
 
         thumbView = new View(context);
         thumbView.setBackground(UiDrawables.roundRect(
                 palette.segmentedThumb,
-                palette.dp(7),
-                palette.dark ? 0 : 0x12000000,
-                palette.dark ? 0 : palette.dp(1)));
+                palette.dp(19) - pad,
+                palette.dark ? 0x36FFFFFF : 0xBAFFFFFF, palette.hairlinePx()));
         thumbView.setElevation(palette.dpF(1.5f));
         addView(thumbView, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -58,7 +56,7 @@ public final class IosSegmentedControl extends FrameLayout {
             final int index = i;
             TextView tv = new TextView(context);
             tv.setText(labels[i]);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, palette.type(3.25f));
             tv.setGravity(Gravity.CENTER);
             tv.setSingleLine(true);
             tv.setEllipsize(TextUtils.TruncateAt.END);
@@ -80,17 +78,11 @@ public final class IosSegmentedControl extends FrameLayout {
             labelsRow.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
             segmentViews.add(tv);
 
-            if (i < labels.length - 1) {
-                View div = new View(context);
-                div.setBackgroundColor(palette.separator);
-                labelsRow.addView(div, new LinearLayout.LayoutParams(palette.hairlinePx(), palette.dp(14)));
-                dividers.add(div);
-            }
         }
 
         addView(labelsRow, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        updateTextAndDividers();
+        updateText();
     }
 
     public void setOnSegmentSelectedListener(OnSegmentSelectedListener listener) {
@@ -102,13 +94,13 @@ public final class IosSegmentedControl extends FrameLayout {
             return;
         }
         selectedIndex = index;
-        updateTextAndDividers();
+        updateText();
         positionThumb(animate);
     }
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int hSpec = MeasureSpec.makeMeasureSpec(palette.dp(34), MeasureSpec.EXACTLY);
+        int hSpec = MeasureSpec.makeMeasureSpec(Math.max(palette.dp(50), palette.unit(10.5f) + getPaddingTop() + getPaddingBottom()), MeasureSpec.EXACTLY);
         super.onMeasure(widthMeasureSpec, hSpec);
     }
 
@@ -139,7 +131,7 @@ public final class IosSegmentedControl extends FrameLayout {
         if (animate) {
             thumbView.animate()
                     .translationX(targetX)
-                    .setDuration(200)
+                    .setDuration(280)
                     .setInterpolator(new DecelerateInterpolator(1.5f))
                     .start();
         } else {
@@ -148,17 +140,14 @@ public final class IosSegmentedControl extends FrameLayout {
         }
     }
 
-    private void updateTextAndDividers() {
+    private void updateText() {
         for (int i = 0; i < segmentViews.size(); i++) {
             TextView tv = segmentViews.get(i);
             boolean active = (i == selectedIndex);
-            tv.setTextColor(active ? palette.label : palette.secondaryLabel);
+            tv.setTextColor(active ? palette.systemBlue : palette.secondaryLabel);
             tv.setAlpha(1f);
-            tv.setTypeface(active ? palette.fontSemibold : palette.fontRegular);
-        }
-        for (int i = 0; i < dividers.size(); i++) {
-            boolean hide = (i == selectedIndex || i + 1 == selectedIndex);
-            dividers.get(i).setAlpha(hide ? 0f : 0.45f);
+            tv.setTypeface(active ? palette.fontSemibold : palette.fontMedium);
+            tv.setSelected(active);
         }
     }
 }

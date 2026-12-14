@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rc6_motion">Highlight motion</string>
+    <string name="rc6_loop">Loop</string>
+    <string name="rc6_loop_note">Keep the animation in sync when switching controls.</string>
+    <string name="rc6_tap">On tap</string>
+    <string name="rc6_tap_note">Play once on the surface you tap.</string>
+    <string name="rc6_motion_detail">Applies to blue surfaces inside ColorPiP. They stay still when system animations are disabled.</string>
+    <string name="rc6_app_info">App profiles</string>
+    <string name="rc6_profile_note">Tap an app for its layout, playback and subtitle options. Unchanged options follow your global settings.</string>
+    <string name="rc6_compat_note">Tap the support badge next to an app for compatibility details. Behavior may vary by version and distribution.</string>
+    <string name="rc6_preferences">Preferences</string>
+    <string name="rc6_more">More</string>
+    <string name="rc6_status_hint">Check SystemUI status</string>
+    <string name="rc6_status_update">SystemUI is running an older build</string>
+    <string name="rc6_status_off">PiP enhancements are off</string>
+    <string name="rc6_search_clear">Clear search</string>
+    <string name="rc6_enabled">Active</string>
+    <string name="rc6_status_disabled">Disabled</string>
+</resources>

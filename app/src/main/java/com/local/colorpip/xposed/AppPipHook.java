@@ -7,10 +7,9 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import com.local.colorpip.core.ConfigSignals;
+import com.local.colorpip.core.ProcessProbe;
 import android.app.PictureInPictureParams;
 import android.content.res.Configuration;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Build;
@@ -19,6 +18,7 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Rational;
 import android.view.Surface;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -60,7 +60,7 @@ public final class AppPipHook {
         volatile int width;
         volatile int height;
         String mime;
-        volatile String hdrType = "SDR";
+        volatile String hdrType;
         volatile float fps;
         long[] ptsSamples = new long[11];
         int sampleCount;
@@ -92,6 +92,8 @@ public final class AppPipHook {
     }
     private static volatile CodecBinding binding;
     private static volatile CodecSession activeVideo;
+    private static volatile WeakReference<Surface> pipOutput = new WeakReference<>(null);
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final WeakHashMap<Window, Float> HDR_ORIGINAL = new WeakHashMap<>();
     private static final WeakHashMap<MediaCodec, CodecSession> CODEC_SESSIONS = new WeakHashMap<>();
     private static final WeakHashMap<View, SubtitleBaseline> SUBTITLE_VIEWS = new WeakHashMap<>();
@@ -100,6 +102,7 @@ public final class AppPipHook {
     private static final WeakHashMap<Object, Float> DFM_APPLIED = new WeakHashMap<>();
     private static final ThreadLocal<Boolean> APPLYING_DFM_SCALE = new ThreadLocal<>();
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
+    private static volatile boolean lifecycleReady;
     private static WeakReference<View> pipEdgeGuardContentRef = new WeakReference<>(null);
     private static View.OnLayoutChangeListener pipEdgeGuardListener;
     private static boolean loggedDfmScale;
@@ -118,12 +121,19 @@ public final class AppPipHook {
             return;
         }
         reloadConfig();
+        final boolean mainProcess = targetPkg.equals(lpparam.processName);
         XposedHelpers.findAndHookMethod(Instrumentation.class, "callApplicationOnCreate", Application.class,
                 new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        ConfigSignals.register((Application)param.args[0], new BroadcastReceiver() {
+                        Application app = (Application)param.args[0];
+                        boolean report = mainProcess && targetPkg.equals(app.getPackageName());
+                        ConfigSignals.register(app, new BroadcastReceiver() {
                             @Override public void onReceive(Context context, Intent intent) {
+                                if (ProcessProbe.respond(this, intent, lifecycleReady)) return;
                                 if (!ConfigSignals.trusted(this)) return;
+                                String key = intent.getStringExtra(PipConstants.EXTRA_CHANGED_KEY);
+                                if (key != null && key.startsWith(PipConstants.PREFIX_APP)
+                                        && !key.startsWith(PipConstants.PREFIX_APP + targetPkg + ":")) return;
                                 PipConfig previous = config;
                                 reloadConfig();
                                 Activity act = pipActivityRef.get();
@@ -139,16 +149,17 @@ public final class AppPipHook {
                                 }
                                 NativePipBridgeHook.onConfigChanged(config);
                             }
-                        }, false);
+                        }, report ? ProcessProbe.ACTION : null);
                     }
                 });
-        hookActivityPipLifecycle();
+        boolean attached = hookActivityPipLifecycle();
         hookPipParamsGeneralization();
         hookMediaCodec();
         hookSurfaceFrameRate();
         hookSubtitleViews(lpparam.classLoader);
         hookDanmakuFlameMaster(lpparam.classLoader);
-        hookAudioFocusGuard();
+        PipBridgeAudio.install();
+        lifecycleReady = attached;
         XposedBridge.log(TAG + "Installed hooks v" + PipConstants.MODULE_VERSION_NAME + " for " + targetPkg);
     }
 
@@ -164,7 +175,19 @@ public final class AppPipHook {
         } catch (Throwable ignored) {}
     }
 
-    private static void hookActivityPipLifecycle() {
+    private static void leavePip(Activity act) {
+        if (!inPip || act != pipActivityRef.get()) return;
+        inPip = false;
+        pipActivityRef = new WeakReference<>(null);
+        applyPipEffects(act, false);
+    }
+
+    private static boolean hookActivityPipLifecycle() {
+        XposedHelpers.findAndHookMethod(Activity.class, "onDestroy", new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                leavePip((Activity) param.thisObject);
+            }
+        });
         XC_MethodHook pipHook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
@@ -178,25 +201,27 @@ public final class AppPipHook {
                 Activity act = (Activity) param.thisObject;
                 Activity previous = pipActivityRef.get();
                 if (entered && inPip && act == previous) return;
-                if (!entered && (!inPip || act != previous)) return;
-                if (inPip && previous != null) {
-                    inPip = false;
-                    applyPipEffects(previous, false);
+                if (!entered) {
+                    leavePip(act);
+                    return;
                 }
-                pipActivityRef = new WeakReference<>(entered ? act : null);
-                inPip = entered;
+                if (previous != null) leavePip(previous);
+                pipActivityRef = new WeakReference<>(act);
+                inPip = true;
                 reloadConfig();
-                if (entered && config.globalEnabled) applyPipEffects(act, true);
+                if (config.globalEnabled) applyPipEffects(act, true);
             }
         };
+        boolean attached = false;
         try {
-            XposedHelpers.findAndHookMethod(
-                    Activity.class, "onPictureInPictureModeChanged", boolean.class, pipHook);
+            attached = XposedHelpers.findAndHookMethod(
+                    Activity.class, "onPictureInPictureModeChanged", boolean.class, pipHook) != null;
         } catch (Throwable ignored) {}
         try {
-            XposedHelpers.findAndHookMethod(
-                    Activity.class, "onPictureInPictureModeChanged", boolean.class, Configuration.class, pipHook);
+            attached |= XposedHelpers.findAndHookMethod(
+                    Activity.class, "onPictureInPictureModeChanged", boolean.class, Configuration.class, pipHook) != null;
         } catch (Throwable ignored) {}
+        return attached;
     }
 
     private static void hookPipParamsGeneralization() {
@@ -235,13 +260,45 @@ public final class AppPipHook {
         } catch (Throwable ignored) {}
     }
 
+    static boolean protectsVideoAudio() {
+        return inPip && config.globalEnabled && config.audioFocusGuard && pipActivityRef.get() != null
+                && (pipOutput.get() != null || NativePipBridgeHook.isBridgeActiveFor(pipActivityRef.get()))
+                && !NativePipBridgeHook.hasMultipleAppSessions();
+    }
+
+    /** Match a decoder to the pinned view, not to the process's most recent frame. */
+    private static void refreshOutput(Activity act) {
+        View video = NativePipBridgeHook.findLargestVideoView(act.findViewById(android.R.id.content));
+        Surface output = video instanceof SurfaceView ? ((SurfaceView)video).getHolder().getSurface() : null;
+        Surface previous = pipOutput.get();
+        if (previous == output) return;
+        pipOutput = new WeakReference<>(output);
+        if (previous != null) restoreSurfaceRate(previous, null);
+        if (config.frameRateSynergy) refreshActiveSurfaceFrameRate();
+    }
+
+    private static void onDecoderChanged() {
+        if (!inPip || !config.globalEnabled) return;
+        WeakReference<Activity> current = pipActivityRef;
+        MAIN.post(() -> {
+            Activity act = current.get();
+            if (act != null && current == pipActivityRef && config.globalEnabled && inPip) refreshOutput(act);
+        });
+    }
+
     private static void applyPipEffects(Activity act, boolean enabled) {
+        if (enabled) {
+            refreshOutput(act);
+            onDecoderChanged();
+        } else {
+            pipOutput = new WeakReference<>(null);
+        }
         if (enabled) attachGenericNativeSubtitleEdgeGuard(act);
         else detachGenericNativeSubtitleEdgeGuard();
         applyHdrHeadroom(act, enabled && config.suppressHdrHeadroom);
         if (enabled && config.frameRateSynergy) refreshActiveSurfaceFrameRate();
         else restoreSurfaceRates();
-        applySubtitleScaling(enabled);
+        applySubtitleScaling(act, enabled);
         applyDanmakuFlameScale(enabled);
     }
 
@@ -277,6 +334,7 @@ public final class AppPipHook {
                 retireSession(codec);
                 if (mime == null || !mime.startsWith("video/") || surface == null || !surface.isValid()) return;
                 CodecSession session = configureSession(codec, surface, format);
+                onDecoderChanged();
                 maybeApplySessionSurfaceRate(session);
             }
         });
@@ -309,6 +367,7 @@ public final class AppPipHook {
                                     restoreSurfaceRate(session.surfaceRef.get(), session);
                                     session.surfaceRef = new WeakReference<>(surface);
                                     session.appliedSurfaceRate = false;
+                                    onDecoderChanged();
                                     maybeApplySessionSurfaceRate(session);
                                 }
                             }
@@ -513,7 +572,7 @@ public final class AppPipHook {
     private static void refreshActiveSurfaceFrameRate() {
         synchronized (CODEC_SESSIONS) {
             for (CodecSession s : CODEC_SESSIONS.values()) {
-                if (s != null) {
+                if (s != null && s.surfaceRef.get() == pipOutput.get()) {
                     s.appliedSurfaceRate = false;
                     maybeApplySessionSurfaceRate(s);
                 }
@@ -524,7 +583,19 @@ public final class AppPipHook {
     private static void maybeApplySessionSurfaceRate(CodecSession s) {
         if (!inPip || !config.globalEnabled || !config.frameRateSynergy || s.retired
                 || s.appliedSurfaceRate || s.fps < 15f || s.fps > 65f) return;
-        s.appliedSurfaceRate = vote(s.surfaceRef.get(), s.fps, s);
+        Surface output = pipOutput.get();
+        if (output != null && output == s.surfaceRef.get()) s.appliedSurfaceRate = vote(output, s.fps, s);
+    }
+
+    static boolean hasRecentFrameOn(Surface output, long maxAgeMs) {
+        if (output == null || !output.isValid()) return false;
+        synchronized (CODEC_SESSIONS) {
+            for (CodecSession video : CODEC_SESSIONS.values()) {
+                if (!video.retired && video.surfaceRef.get() == output && video.lastFrameMs > 0
+                        && SystemClock.uptimeMillis() - video.lastFrameMs <= maxAgeMs) return true;
+            }
+        }
+        return false;
     }
 
     static boolean hasRecentVideoCodecFrame(long maxAgeMs) {
@@ -543,14 +614,28 @@ public final class AppPipHook {
         return video != null ? video.height : 0;
     }
 
-    static String getLastVideoHdrType() {
-        CodecSession video = activeVideo;
-        return video != null ? video.hdrType : "SDR";
+    // Surface identity matters: feed preload and the current player can render concurrently.
+    static String surfaceTransfer(Surface surface) {
+        if (surface == null || !surface.isValid()) return null;
+        synchronized (CODEC_SESSIONS) {
+            CodecSession match = null;
+            for (CodecSession session : CODEC_SESSIONS.values()) {
+                if (session.retired || session.surfaceRef.get() != surface) continue;
+                if (match != null) return null;
+                match = session;
+            }
+            return match == null ? null : match.hdrType;
+        }
+    }
+
+    static boolean isHdrSurface(Surface surface) {
+        String transfer = surfaceTransfer(surface);
+        return transfer != null && !"SDR".equals(transfer);
     }
 
     static void applyExternalVideoSurfaceVote(Surface surface, float fps, boolean activePip, String source) {
-        reloadConfig();
-        if (!activePip || !config.globalEnabled || !config.frameRateSynergy || surface == null || !surface.isValid()) {
+        if (!activePip || !inPip || !config.globalEnabled || !config.frameRateSynergy
+                || surface == null || surface != pipOutput.get() || !surface.isValid()) {
             return;
         }
         float snapped = (fps >= 15f && fps <= 65f) ? snapStandardFps(fps) : 0f;
@@ -668,12 +753,14 @@ public final class AppPipHook {
         }
     }
 
-    private static void applySubtitleScaling(boolean enabled) {
+    private static void applySubtitleScaling(Activity act, boolean enabled) {
+        View root = enabled && act.getWindow() != null ? act.getWindow().getDecorView() : null;
         synchronized (SUBTITLE_VIEWS) {
             for (Map.Entry<View, SubtitleBaseline> entry : SUBTITLE_VIEWS.entrySet()) {
                 View view = entry.getKey();
                 SubtitleBaseline b = entry.getValue();
-                if (view == null || (enabled && !view.isAttachedToWindow())) continue;
+                if (view == null || (enabled && (!view.isAttachedToWindow() || root != view.getRootView()))) continue;
+                if (!enabled && b.appliedSize == null && b.appliedPad == null) continue;
                 try {
                     int type = XposedHelpers.getIntField(view, "defaultTextSizeType");
                     float size = XposedHelpers.getFloatField(view, "defaultTextSize");
@@ -721,7 +808,7 @@ public final class AppPipHook {
                 if ((right - left) == (oldRight - oldLeft) && (bottom - top) == (oldBottom - oldTop)) {
                     return;
                 }
-                if (inPip && config.globalEnabled && config.edgeGuard && !NativePipBridgeHook.isBridgeActiveFor(act)) {
+                if (inPip && act == pipActivityRef.get() && config.globalEnabled && config.edgeGuard && !NativePipBridgeHook.isBridgeActiveFor(act)) {
                     clampGenericNativeSubtitles(v);
                 }
             }
@@ -732,7 +819,7 @@ public final class AppPipHook {
         content.post(new Runnable() {
             @Override
             public void run() {
-                if (inPip && config.globalEnabled && config.edgeGuard && !NativePipBridgeHook.isBridgeActiveFor(act)) {
+                if (inPip && act == pipActivityRef.get() && config.globalEnabled && config.edgeGuard && !NativePipBridgeHook.isBridgeActiveFor(act)) {
                     clampGenericNativeSubtitles(content);
                 }
             }
@@ -932,64 +1019,6 @@ public final class AppPipHook {
             } finally {
                 APPLYING_DFM_SCALE.remove();
             }
-        }
-    }
-
-    private static final WeakHashMap<AudioManager.OnAudioFocusChangeListener,
-            WeakReference<GuardedFocusListener>> FOCUS = new WeakHashMap<>();
-
-    private static void hookAudioFocusGuard() {
-        XC_MethodHook listenerHook = new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if (param.args.length == 0 || !(param.args[0] instanceof AudioManager.OnAudioFocusChangeListener)) return;
-                AudioManager.OnAudioFocusChangeListener original = (AudioManager.OnAudioFocusChangeListener) param.args[0];
-                if ("abandonAudioFocus".equals(param.method.getName())) {
-                    synchronized (FOCUS) {
-                        WeakReference<GuardedFocusListener> ref = FOCUS.get(original);
-                        GuardedFocusListener wrapper = ref == null ? null : ref.get();
-                        if (wrapper != null) param.args[0] = wrapper;
-                    }
-                } else {
-                    param.args[0] = wrapFocusListener(original);
-                }
-            }
-        };
-        XposedBridge.hookAllMethods(AudioManager.class, "requestAudioFocus", listenerHook);
-        XposedBridge.hookAllMethods(AudioManager.class, "abandonAudioFocus", listenerHook);
-        XposedBridge.hookAllMethods(AudioFocusRequest.Builder.class, "setOnAudioFocusChangeListener", listenerHook);
-    }
-
-    private static AudioManager.OnAudioFocusChangeListener wrapFocusListener(
-            AudioManager.OnAudioFocusChangeListener original) {
-        if (original == null || original instanceof GuardedFocusListener) return original;
-        synchronized (FOCUS) {
-            WeakReference<GuardedFocusListener> ref = FOCUS.get(original);
-            GuardedFocusListener wrapper = ref == null ? null : ref.get();
-            if (wrapper == null) {
-                wrapper = new GuardedFocusListener(original);
-                FOCUS.put(original, new WeakReference<>(wrapper));
-            }
-            return wrapper;
-        }
-    }
-
-    private static final class GuardedFocusListener implements AudioManager.OnAudioFocusChangeListener {
-        private final AudioManager.OnAudioFocusChangeListener delegate;
-
-        GuardedFocusListener(AudioManager.OnAudioFocusChangeListener delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public void onAudioFocusChange(int focusChange) {
-            if (inPip && config.globalEnabled && config.audioFocusGuard
-                    && (focusChange == AudioManager.AUDIOFOCUS_LOSS
-                    || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-                    || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)) {
-                XposedBridge.log(TAG + targetPkg + " Suppressed PiP AudioFocus loss: " + focusChange);
-                return;
-            }
-            delegate.onAudioFocusChange(focusChange);
         }
     }
 

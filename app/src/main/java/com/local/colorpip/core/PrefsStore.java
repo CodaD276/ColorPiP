@@ -3,9 +3,6 @@ package com.local.colorpip.core;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.SystemClock;
 import android.system.Os;
 
 import org.json.JSONObject;
@@ -24,22 +21,9 @@ import java.util.Map;
  */
 public final class PrefsStore {
 
-    private static final long BROADCAST_THROTTLE_MS = 32L;
-
     private final Context appContext;
     private final SharedPreferences prefs;
     private final boolean worldReadable;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private long lastBroadcastMs;
-    private String pendingChangedKey;
-    private boolean pendingBroadcastScheduled;
-    private final Runnable deferredBroadcast = new Runnable() {
-        @Override
-        public void run() {
-            pendingBroadcastScheduled = false;
-            dispatchConfigChangedBroadcast(pendingChangedKey);
-        }
-    };
 
     @SuppressWarnings("deprecation")
     public PrefsStore(Context context) {
@@ -81,10 +65,11 @@ public final class PrefsStore {
         }
     }
 
-    public void resetGlobalToDefaults() {
+    public ImportResult resetGlobalToDefaults() {
         SharedPreferences.Editor ed = prefs.edit();
         writeGlobalDefaults(ed);
-        if (ed.commit()) broadcastConfigChanged("reset_defaults", true);
+        for (int i = PipLayout.X; i <= PipLayout.THICKNESS; i++) ed.remove(PipLayout.key(null, i));
+        return commit(ed, "reset_defaults");
     }
 
     private static void writeGlobalDefaults(SharedPreferences.Editor ed) {
@@ -107,6 +92,7 @@ public final class PrefsStore {
                 .putInt(PipConstants.KEY_APPEARANCE, PipConstants.APPEARANCE_SYSTEM)
                 .putInt(PipConstants.KEY_MENU_APPEARANCE, PipConstants.APPEARANCE_SYSTEM)
                 .putInt(PipConstants.KEY_SCRUB_MODE, PipConstants.DEFAULT_SCRUB_MODE)
+                .putInt(PipConstants.KEY_SCRUB_SEC_PER_100_DP, PipConstants.DEFAULT_SCRUB_SEC_PER_100_DP)
                 .putInt(PipConstants.KEY_SEEK_STEP_SEC, PipConstants.DEFAULT_SEEK_STEP_SEC)
                 .putBoolean(PipConstants.KEY_FRAME_RATE_SYNERGY, PipConstants.DEFAULT_FRAME_RATE_SYNERGY)
                 .putBoolean(PipConstants.KEY_SUPPRESS_HDR_HEADROOM, PipConstants.DEFAULT_SUPPRESS_HDR_HEADROOM)
@@ -120,7 +106,8 @@ public final class PrefsStore {
     private static void migratePrivateIfNeeded(Context context, SharedPreferences target) {
         try {
             SharedPreferences fallback = context.getSharedPreferences(PipConstants.PREFS_NAME, Context.MODE_PRIVATE);
-            if (fallback == target) {
+            // Never refill keys omitted by a deliberate import or explicit removal.
+            if (fallback == target || !target.getAll().isEmpty()) {
                 return;
             }
             Map<String, ?> all = fallback.getAll();
@@ -183,49 +170,59 @@ public final class PrefsStore {
         return count;
     }
 
-    public void putBoolean(String key, boolean value) {
-        SharedPreferences.Editor edit = prefs.edit().putBoolean(key, value);
-        if (edit.commit()) broadcastConfigChanged(key, true);
+    public ImportResult putBoolean(String key, boolean value) {
+        return commit(prefs.edit().putBoolean(key, value), key);
     }
 
-    public void putSizeLimits(Map<String, Integer> limits, String changedKey) {
-        SharedPreferences.Editor editor = prefs.edit();
-        for (Map.Entry<String, Integer> limit : limits.entrySet()) {
-            editor.putInt(limit.getKey(), limit.getValue());
+    /** One editor commit and one notification. Keep unrelated app and hidden settings intact. */
+    public ImportResult saveLayout(String pkg, PipLayout before, PipLayout draft) {
+        PipConfig current = getConfigForPackage(pkg);
+        if (!getSavedConfig(pkg).layout.equals(before)) return ImportResult.CHANGED;
+        boolean create = pkg != null && !current.hasLayoutOverride;
+        if (!create && before.equals(draft)) return ImportResult.SAVED;
+        SharedPreferences.Editor ed = prefs.edit();
+        if (create) {
+            ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), true);
+            ed.remove(PipConstants.appKey(pkg, PipConfig.LAYOUT));
+            if (!current.hasPlaybackOverride)
+                ed.putBoolean(PipConstants.appKey(pkg, PipConfig.PLAYBACK), false);
         }
-        if (editor.commit()) broadcastConfigChanged(changedKey, false);
+        for (int i = PipLayout.MIN; i <= PipLayout.THICKNESS; i++) {
+            if (pkg != null && (i == PipLayout.MIN || i == PipLayout.MAX)) continue;
+            if (current.menuStyle != PipConstants.MENU_STYLE_IOS && i >= PipLayout.scale(PipLayout.CLOSE)) continue;
+            String key = PipLayout.key(pkg, i);
+            if (before.get(i) == draft.get(i) && (!create || prefs.contains(key))) continue;
+            if (pkg == null && i >= PipLayout.X && draft.get(i) == PipLayout.initial(i)) ed.remove(key);
+            else ed.putInt(key, draft.get(i));
+        }
+        String changed = current.defaultWidthPct != draft.get(PipLayout.SIZE) ? PipConstants.KEY_DEFAULT_WIDTH_PCT
+                : before.get(PipLayout.MIN) != draft.get(PipLayout.MIN) ? PipConstants.KEY_MIN_WIDTH_PCT
+                : before.get(PipLayout.MAX) != draft.get(PipLayout.MAX) ? PipConstants.KEY_MAX_WIDTH_PCT
+                : "layout";
+        return commit(ed, pkg == null ? changed : PipConstants.appKey(pkg, ":" + changed));
     }
 
-    public void putInt(String key, int value) {
-        if (PipConstants.KEY_APPEARANCE.equals(key)) {
-            prefs.edit().putInt(key, value).apply();
-            return;
-        }
-        if (prefs.edit().putInt(key, value).commit()) {
-            broadcastConfigChanged(key, PipConstants.KEY_MENU_APPEARANCE.equals(key));
-        }
+    public ImportResult putInt(String key, int value) {
+        return commit(prefs.edit().putInt(key, value), key);
     }
 
-    private boolean broadcastConfigChanged(String changedKey, boolean immediate) {
-        if (appContext == null) return false;
-        long now = SystemClock.uptimeMillis();
-        if (immediate || (now - lastBroadcastMs) >= BROADCAST_THROTTLE_MS) {
-            mainHandler.removeCallbacks(deferredBroadcast);
-            pendingBroadcastScheduled = false;
-            return dispatchConfigChangedBroadcast(changedKey);
-        } else {
-            pendingChangedKey = changedKey;
-            if (!pendingBroadcastScheduled) {
-                pendingBroadcastScheduled = true;
-                long delay = Math.max(8L, BROADCAST_THROTTLE_MS - (now - lastBroadcastMs));
-                mainHandler.postDelayed(deferredBroadcast, delay);
-            }
-            return true;
+    private ImportResult commit(SharedPreferences.Editor editor, String key) {
+        Map<String, ?> previous = prefs.getAll();
+        boolean success;
+        try {
+            success = editor.commit();
+        } catch (RuntimeException failure) {
+            success = false;
         }
+        if (!success) {
+            if (!previous.equals(prefs.getAll()) && !replace(previous)) return ImportResult.RESTORE_FAILED;
+            return ImportResult.WRITE_FAILED;
+        }
+        if (PipConstants.KEY_APPEARANCE.equals(key)) return ImportResult.SAVED;
+        return dispatchConfigChangedBroadcast(key) && worldReadable ? ImportResult.SAVED : ImportResult.SYNC_FAILED;
     }
 
     private boolean dispatchConfigChangedBroadcast(String changedKey) {
-        lastBroadcastMs = SystemClock.uptimeMillis();
         try {
             Intent change = new Intent(PipConstants.ACTION_CONFIG_CHANGED)
                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
@@ -239,39 +236,55 @@ public final class PrefsStore {
         }
     }
 
-    public void saveAppOverride(
-            String pkg,
-            boolean overrideEnabled,
-            int cornerDp,
-            int defaultWidthPct,
-            int seekStepSec,
-            boolean suppressHdr,
-            boolean audioGuard,
-            boolean danmakuKeep,
-            int danmakuScalePct,
-            int subtitleScalePct,
-            int danmakuArea,
-            boolean danmakuAvoidSub,
-            boolean fallbackPip) {
-        if (pkg == null || pkg.isEmpty()) {
-            return;
-        }
+    /** Show a dormant profile in its editor without applying it to the player. */
+    public PipConfig getSavedConfig(String pkg) {
+        if (pkg == null) return getGlobalConfig();
+        Map<String, Object> saved = new HashMap<>(prefs.getAll());
+        saved.put(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), true);
+        saved.remove(PipConstants.appKey(pkg, PipConfig.LAYOUT));
+        saved.remove(PipConstants.appKey(pkg, PipConfig.PLAYBACK));
+        return PipConfig.resolve(new PipConfig.Values(saved, null), pkg);
+    }
+
+    public boolean playbackSelected(String pkg) {
+        return prefs.getBoolean(PipConstants.appKey(pkg, PipConfig.PLAYBACK), true);
+    }
+
+    /** The player sheet submits changed fields only. Switching off never clears a stored value. */
+    public ImportResult saveAppOverride(String pkg, boolean enabled, boolean playback, Map<String, Object> changes) {
+        if (pkg == null || pkg.isEmpty()) return ImportResult.INVALID;
         SharedPreferences.Editor ed = prefs.edit();
-        ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), overrideEnabled);
-        if (overrideEnabled) {
-            ed.putInt(PipConstants.appKey(pkg, PipConstants.SUFFIX_CORNER_DP), cornerDp);
-            ed.putInt(PipConstants.appKey(pkg, PipConstants.SUFFIX_DEFAULT_WIDTH_PCT), defaultWidthPct);
-            ed.putInt(PipConstants.appKey(pkg, PipConstants.SUFFIX_SEEK_STEP_SEC), seekStepSec);
-            ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_SUPPRESS_HDR), suppressHdr);
-            ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_AUDIO_GUARD), audioGuard);
-            ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_KEEP), danmakuKeep);
-            ed.putInt(PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_SCALE_PCT), danmakuScalePct);
-            ed.putInt(PipConstants.appKey(pkg, PipConstants.SUFFIX_SUBTITLE_SCALE_PCT), subtitleScalePct);
-            ed.putInt(PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_AREA), danmakuArea);
-            ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_DANMAKU_AVOID_SUB), danmakuAvoidSub);
-            ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_FALLBACK_PIP), fallbackPip);
+        ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), enabled);
+        if (enabled) {
+            PipConfig current = getConfigForPackage(pkg);
+            boolean geometry = changes.containsKey(PipConstants.SUFFIX_CORNER_DP)
+                    || changes.containsKey(PipConstants.SUFFIX_DEFAULT_WIDTH_PCT);
+            if (geometry) ed.remove(PipConstants.appKey(pkg, PipConfig.LAYOUT));
+            else if (!current.hasLayoutOverride && !hasSavedLayout(pkg))
+                ed.putBoolean(PipConstants.appKey(pkg, PipConfig.LAYOUT), false);
+            if (playback) ed.remove(PipConstants.appKey(pkg, PipConfig.PLAYBACK));
+            else if (geometry || current.hasLayoutOverride || hasSavedLayout(pkg))
+                ed.putBoolean(PipConstants.appKey(pkg, PipConfig.PLAYBACK), false);
+            else return ImportResult.INVALID;
+            for (Map.Entry<String, Object> change : changes.entrySet()) {
+                String suffix = change.getKey();
+                if (playback || PipConstants.SUFFIX_CORNER_DP.equals(suffix) || PipConstants.SUFFIX_DEFAULT_WIDTH_PCT.equals(suffix))
+                    put(ed, PipConstants.appKey(pkg, suffix), change.getValue());
+            }
         }
-        if (ed.commit()) broadcastConfigChanged("app_override", true);
+        return commit(ed, PipConstants.appKey(pkg, ":app_override"));
+    }
+
+    public boolean hasSavedProfile(String pkg) {
+        String prefix = PipConstants.PREFIX_APP + pkg + ":";
+        for (String key : prefs.getAll().keySet()) if (key.startsWith(prefix)) return true;
+        return false;
+    }
+
+    private boolean hasSavedLayout(String pkg) {
+        for (int i = PipLayout.SIZE; i <= PipLayout.THICKNESS; i++)
+            if (i != PipLayout.MAX && prefs.contains(PipLayout.key(pkg, i))) return true;
+        return false;
     }
 
     public List<String> getOverriddenPackages() {
@@ -294,10 +307,8 @@ public final class PrefsStore {
         return list;
     }
 
-    public void clearAppOverride(String pkg) {
-        if (pkg == null || pkg.isEmpty()) {
-            return;
-        }
+    public ImportResult clearAppOverride(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return ImportResult.INVALID;
         String prefix = PipConstants.PREFIX_APP + pkg + ":";
         Map<String, ?> all = prefs.getAll();
         SharedPreferences.Editor ed = prefs.edit();
@@ -308,10 +319,10 @@ public final class PrefsStore {
                 }
             }
         }
-        if (ed.commit()) broadcastConfigChanged("app_override", true);
+        return commit(ed, PipConstants.appKey(pkg, ":app_override"));
     }
 
-    public String repairPermissionsAndResync(Context ctx) {
+    public ImportResult repairPermissionsAndResync(Context ctx) {
         StringBuilder note = new StringBuilder();
         try {
             File dataDir = ctx.getApplicationContext().getDataDir();
@@ -350,11 +361,10 @@ public final class PrefsStore {
                 .putInt(PipConstants.KEY_DOUBLE_TAP_MODE, g.doubleTapMode)
                 .putInt(PipConstants.KEY_MENU_TIMEOUT_MS, g.menuTimeoutMs)
                 .putBoolean(PipConstants.KEY_VIDEO_REFRACTION, g.videoRefraction)
-                .putInt(PipConstants.KEY_IOS_RENDER_MODE, g.iosRenderMode)
-                .commit();
-        DiagLogBuffer.record("[Prefs]", "Repair & resync config (" + note + ")");
-        broadcastConfigChanged("diag_resync", true);
-        return note.toString();
+                .putInt(PipConstants.KEY_IOS_RENDER_MODE, g.iosRenderMode);
+        ImportResult result = commit(ed, "diag_resync");
+        DiagLogBuffer.record("[Prefs]", "Repair & resync config " + result + " (" + note + ")");
+        return result;
     }
 
     public String exportToJsonString() {
@@ -363,25 +373,17 @@ public final class PrefsStore {
             root.put("schema", PipBackup.SCHEMA);
             root.put("versionCode", PipConstants.MODULE_VERSION_CODE);
             root.put("versionName", PipConstants.MODULE_VERSION_NAME);
-            JSONObject entries = new JSONObject();
-            Map<String, ?> all = prefs.getAll();
-            if (all != null) {
-                for (Map.Entry<String, ?> entry : all.entrySet()) {
-                    String k = entry.getKey();
-                    Object v = entry.getValue();
-                    if (k != null && (v instanceof Boolean || v instanceof Integer || v instanceof String)) {
-                        entries.put(k, v);
-                    }
-                }
-            }
-            root.put("entries", entries);
+            root.put("entries", new JSONObject(PipBackup.exportable(prefs.getAll())));
             return root.toString(2);
         } catch (Throwable t) {
             return null;
         }
     }
 
-    public enum ImportResult { INVALID, WRITE_FAILED, RESTORE_FAILED, SAVED, SYNC_FAILED }
+    public enum ImportResult {
+        INVALID, CHANGED, WRITE_FAILED, RESTORE_FAILED, SAVED, SYNC_FAILED;
+        public boolean saved() { return this == SAVED || this == SYNC_FAILED; }
+    }
 
     private static void put(SharedPreferences.Editor editor, String key, Object value) {
         if (value instanceof Boolean) editor.putBoolean(key, (Boolean) value);
@@ -402,22 +404,45 @@ public final class PrefsStore {
         }
     }
 
-    public ImportResult importBackup(String rawJson) {
-        if (rawJson == null) return ImportResult.INVALID;
-        Map<String, Object> candidate;
+    public static final class ImportPreview {
+        public final boolean complete;
+        public final int supplied, changed, removed;
+        private final Map<String, ?> previous;
+        private final Map<String, Object> values;
+
+        ImportPreview(Map<String, ?> previous, Map<String, Object> values, int supplied, boolean complete) {
+            this.previous = previous;
+            this.values = values;
+            this.complete = complete;
+            this.supplied = supplied;
+            int count = 0, drops = 0;
+            for (String key : values.keySet()) if (!values.get(key).equals(previous.get(key))) count++;
+            for (String key : previous.keySet()) if (!values.containsKey(key)) drops++;
+            changed = count;
+            removed = drops;
+        }
+    }
+
+    public ImportPreview previewImport(String rawJson) {
+        if (rawJson == null) return null;
         try {
-            candidate = PipBackup.parse(rawJson);
+            return PipBackup.parse(rawJson, new HashMap<>(prefs.getAll()));
         } catch (IOException | RuntimeException invalid) {
-            return ImportResult.INVALID;
+            return null;
         }
-        Map<String, ?> previous = new HashMap<>(prefs.getAll());
-        // commit() can change the in-memory map even when the disk write fails.
-        if (!replace(candidate)) {
-            if (!previous.equals(prefs.getAll()) && !replace(previous)) return ImportResult.RESTORE_FAILED;
-            return ImportResult.WRITE_FAILED;
-        }
-        boolean synced = broadcastConfigChanged("diag_resync", true);
-        DiagLogBuffer.record("[Prefs]", "Imported backup (" + candidate.size() + " keys)");
-        return synced && worldReadable ? ImportResult.SAVED : ImportResult.SYNC_FAILED;
+    }
+
+    public ImportResult importBackup(String rawJson) {
+        return restore(previewImport(rawJson));
+    }
+
+    public ImportResult restore(ImportPreview preview) {
+        if (preview == null) return ImportResult.INVALID;
+        if (!preview.previous.equals(prefs.getAll())) return ImportResult.CHANGED;
+        SharedPreferences.Editor edit = prefs.edit().clear();
+        preview.values.forEach((key, value) -> put(edit, key, value));
+        ImportResult result = commit(edit, "diag_resync");
+        DiagLogBuffer.record("[Prefs]", "Import " + result + " (" + preview.supplied + " keys)");
+        return result;
     }
 }

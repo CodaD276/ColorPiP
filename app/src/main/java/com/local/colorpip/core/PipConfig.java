@@ -10,6 +10,7 @@ import java.util.Set;
 public final class PipConfig {
 
     public final boolean globalEnabled;
+    public final PipLayout layout;
     public final int cornerRadiusDp;
     public final int defaultWidthPct;
     public final int minWidthPct;
@@ -24,6 +25,8 @@ public final class PipConfig {
     public final boolean videoRefraction;
     public final boolean customMenuSeek;
     public final int seekStepSec;
+    public final boolean proportionalScrub;
+    public final int scrubSecondsPer100Dp;
     public final boolean frameRateSynergy;
     public final boolean suppressHdrHeadroom;
     public final boolean edgeGuard;
@@ -35,7 +38,8 @@ public final class PipConfig {
     public final boolean closeOnCompletion;
 
     // Per-app specific settings (or defaults)
-    public final boolean hasAppOverride;
+    public final boolean hasAppOverride, hasLayoutOverride, hasPlaybackOverride;
+    static final String LAYOUT = ":layout_enabled", PLAYBACK = ":playback_enabled";
     public final boolean audioFocusGuard;
     public final boolean danmakuKeep;
     public final int danmakuScalePct;
@@ -57,7 +61,7 @@ public final class PipConfig {
             int menuStyle,
             int iosRenderMode, PipGlassProfile glassProfile, boolean videoRefraction,
             boolean customMenuSeek,
-            int seekStepSec,
+            int seekStepSec, boolean proportionalScrub, int scrubSecondsPer100Dp,
             boolean frameRateSynergy,
             boolean suppressHdrHeadroom,
             boolean edgeGuard,
@@ -65,14 +69,15 @@ public final class PipConfig {
             int doubleTapMode,
             int menuTimeoutMs,
             boolean rememberPipSize, boolean allowTinyPip, boolean closeOnCompletion,
-            boolean hasAppOverride,
+            boolean hasLayoutOverride, boolean hasPlaybackOverride,
             boolean audioFocusGuard,
             boolean danmakuKeep,
             int danmakuScalePct,
             int subtitleScalePct,
             int danmakuArea,
             boolean danmakuAvoidSubtitle,
-            boolean fallbackNativePip) {
+            boolean fallbackNativePip, PipLayout layout) {
+        this.layout = layout;
         this.globalEnabled = globalEnabled;
         this.cornerRadiusDp = cornerRadiusDp;
         this.defaultWidthPct = defaultWidthPct;
@@ -88,6 +93,8 @@ public final class PipConfig {
         this.videoRefraction = videoRefraction;
         this.customMenuSeek = customMenuSeek;
         this.seekStepSec = seekStepSec;
+        this.proportionalScrub = proportionalScrub;
+        this.scrubSecondsPer100Dp = scrubSecondsPer100Dp;
         this.frameRateSynergy = frameRateSynergy;
         this.suppressHdrHeadroom = suppressHdrHeadroom;
         this.edgeGuard = edgeGuard;
@@ -97,7 +104,9 @@ public final class PipConfig {
         this.rememberPipSize = rememberPipSize;
         this.allowTinyPip = allowTinyPip;
         this.closeOnCompletion = closeOnCompletion;
-        this.hasAppOverride = hasAppOverride;
+        this.hasLayoutOverride = hasLayoutOverride;
+        this.hasPlaybackOverride = hasPlaybackOverride;
+        this.hasAppOverride = hasLayoutOverride || hasPlaybackOverride;
         this.audioFocusGuard = audioFocusGuard;
         this.danmakuKeep = danmakuKeep;
         this.danmakuScalePct = danmakuScalePct;
@@ -126,6 +135,7 @@ public final class PipConfig {
                 PipConstants.DEFAULT_IOS_RENDER_MODE, PipGlassProfile.DEFAULT, true,
                 PipConstants.DEFAULT_CUSTOM_MENU_SEEK,
                 PipConstants.DEFAULT_SEEK_STEP_SEC,
+                PipConstants.DEFAULT_SCRUB_MODE == 1, PipConstants.DEFAULT_SCRUB_SEC_PER_100_DP,
                 PipConstants.DEFAULT_FRAME_RATE_SYNERGY,
                 PipConstants.DEFAULT_SUPPRESS_HDR_HEADROOM,
                 PipConstants.DEFAULT_EDGE_GUARD,
@@ -133,18 +143,36 @@ public final class PipConfig {
                 PipConstants.DEFAULT_DOUBLE_TAP_MODE,
                 PipConstants.DEFAULT_MENU_TIMEOUT_MS,
                 PipConstants.DEFAULT_REMEMBER_PIP_SIZE, false, PipConstants.DEFAULT_CLOSE_ON_COMPLETION,
-                false,
+                false, false,
                 PipConstants.DEFAULT_AUDIO_FOCUS_GUARD,
                 PipConstants.DEFAULT_DANMAKU_KEEP,
                 PipConstants.DEFAULT_DANMAKU_SCALE_PCT,
                 PipConstants.DEFAULT_SUBTITLE_SCALE_PCT,
                 PipConstants.DEFAULT_DANMAKU_AREA,
                 PipConstants.DEFAULT_DANMAKU_AVOID_SUB,
-                PipConstants.DEFAULT_FALLBACK_PIP);
+                PipConstants.DEFAULT_FALLBACK_PIP,
+                PipLayout.read(null, null, PipConstants.DEFAULT_MIN_WIDTH_PCT, PipConstants.DEFAULT_WIDTH_PCT,
+                        PipConstants.DEFAULT_MAX_WIDTH_PCT, PipConstants.DEFAULT_CORNER_RADIUS_DP));
     }
 
     public static PipConfig resolve(SharedPreferences prefs, String pkg) {
         return prefs == null ? defaults() : resolve(new Values(prefs.getAll(), null), pkg);
+    }
+
+    @FunctionalInterface
+    private interface Flags { boolean read(String key, boolean fallback); }
+
+    private static boolean groupEnabled(Flags flags, String pkg, String group) {
+        // Old profiles had a single switch. A missing group flag preserves their behavior.
+        return flags.read(PipConstants.appKey(pkg, group), true)
+                && flags.read(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false);
+    }
+
+    /** Same policy as resolve(), without a map copy or layout work in system_server. */
+    public static boolean fallbackEnabled(SharedPreferences prefs, String pkg) {
+        boolean fallback = PipConstants.defaultFallbackPip(pkg);
+        if (prefs == null || !groupEnabled(prefs::getBoolean, pkg, PLAYBACK)) return fallback;
+        return prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_FALLBACK_PIP), fallback);
     }
 
     // The same field definitions clamp installed preferences and reject invalid backups.
@@ -184,9 +212,9 @@ public final class PipConfig {
         boolean closeOnCompletion = prefs.getBoolean(PipConstants.KEY_CLOSE_ON_COMPLETION,
                 prefs.data.isEmpty() && PipConstants.DEFAULT_CLOSE_ON_COMPLETION);
         int defaultW = prefs.number(PipConstants.KEY_DEFAULT_WIDTH_PCT, PipConstants.DEFAULT_WIDTH_PCT,
-                PipConstants.MIN_DEFAULT_WIDTH, PipConstants.MAX_DEFAULT_WIDTH);
-        int minW = prefs.number(PipConstants.KEY_MIN_WIDTH_PCT, PipConstants.DEFAULT_MIN_WIDTH_PCT, PipSizing.MIN_PERCENT, 75);
-        int maxW = prefs.number(PipConstants.KEY_MAX_WIDTH_PCT, PipConstants.DEFAULT_MAX_WIDTH_PCT, 65, 100);
+                PipSizing.MIN_PERCENT, 100);
+        int minW = prefs.number(PipConstants.KEY_MIN_WIDTH_PCT, PipConstants.DEFAULT_MIN_WIDTH_PCT, PipSizing.MIN_PERCENT, 100);
+        int maxW = prefs.number(PipConstants.KEY_MAX_WIDTH_PCT, PipConstants.DEFAULT_MAX_WIDTH_PCT, PipSizing.MIN_PERCENT, 100);
         int edgeDp = prefs.number(PipConstants.KEY_EDGE_MARGIN_DP, PipConstants.DEFAULT_EDGE_MARGIN_DP, 0, 24);
         boolean freeFloat = prefs.getBoolean(
                 PipConstants.KEY_FREE_FLOAT, PipConstants.DEFAULT_FREE_FLOAT);
@@ -198,6 +226,9 @@ public final class PipConfig {
         boolean customSeek = prefs.getBoolean(
                 PipConstants.KEY_CUSTOM_MENU_SEEK, PipConstants.DEFAULT_CUSTOM_MENU_SEEK);
         int seekStep = prefs.number(PipConstants.KEY_SEEK_STEP_SEC, PipConstants.DEFAULT_SEEK_STEP_SEC, 3, 60);
+        boolean proportionalScrub = prefs.number(PipConstants.KEY_SCRUB_MODE, PipConstants.DEFAULT_SCRUB_MODE, 0, 1) == 1;
+        int scrubSeconds = prefs.number(PipConstants.KEY_SCRUB_SEC_PER_100_DP, PipConstants.DEFAULT_SCRUB_SEC_PER_100_DP,
+                1, PipConstants.MAX_SCRUB_SEC_PER_100_DP);
         boolean fpsSynergy = prefs.getBoolean(
                 PipConstants.KEY_FRAME_RATE_SYNERGY, PipConstants.DEFAULT_FRAME_RATE_SYNERGY);
         boolean suppressHdr = prefs.getBoolean(
@@ -211,7 +242,7 @@ public final class PipConfig {
         boolean rememberPipSize = prefs.getBoolean(
                 PipConstants.KEY_REMEMBER_PIP_SIZE, PipConstants.DEFAULT_REMEMBER_PIP_SIZE);
 
-        boolean hasOverride = false;
+        boolean layout = false, playback = false;
         boolean audioGuard = PipConstants.DEFAULT_AUDIO_FOCUS_GUARD;
         boolean danmakuKeep = PipConstants.DEFAULT_DANMAKU_KEEP;
         int danmakuScale = PipConstants.DEFAULT_DANMAKU_SCALE_PCT;
@@ -221,12 +252,17 @@ public final class PipConfig {
         boolean fallbackPip = PipConstants.defaultFallbackPip(pkg);
 
         if (pkg != null && !pkg.isEmpty()) {
-            hasOverride = prefs.getBoolean(
-                    PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false);
-            if (hasOverride || prefs.unchecked != null) {
+            layout = groupEnabled(prefs::getBoolean, pkg, LAYOUT);
+            playback = groupEnabled(prefs::getBoolean, pkg, PLAYBACK);
+            if (prefs.unchecked != null && !layout && !playback
+                    && prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false))
+                throw new IllegalArgumentException("empty enabled profile");
+            if (layout || prefs.unchecked != null) {
                 cornerDp = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_CORNER_DP), cornerDp, 0, 36);
                 defaultW = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_DEFAULT_WIDTH_PCT), defaultW,
-                        30, PipConstants.MAX_DEFAULT_WIDTH);
+                        PipSizing.MIN_PERCENT, 100);
+            }
+            if (playback || prefs.unchecked != null) {
                 seekStep = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_SEEK_STEP_SEC), seekStep, 3, 60);
                 suppressHdr = prefs.getBoolean(
                         PipConstants.appKey(pkg, PipConstants.SUFFIX_SUPPRESS_HDR), suppressHdr);
@@ -251,11 +287,12 @@ public final class PipConfig {
                 globalEnabled, cornerDp, defaultW, minW, maxW, edgeDp,
                 freeFloat, disableDragDismiss, springPreset, menuStyle, iosRenderMode, PipGlassProfile.read(prefs),
                 prefs.getBoolean(PipConstants.KEY_VIDEO_REFRACTION, true),
-                customSeek, seekStep,
+                customSeek, seekStep, proportionalScrub, scrubSeconds,
                 fpsSynergy, suppressHdr, edgeGuard, unlockAr,
                 doubleTapMode, menuTimeoutMs, rememberPipSize, allowTiny, closeOnCompletion,
-                hasOverride, audioGuard, danmakuKeep, danmakuScale, subtitleScale,
-                danmakuArea, danmakuAvoidSub, fallbackPip);
+                layout, playback, audioGuard, danmakuKeep, danmakuScale, subtitleScale,
+                danmakuArea, danmakuAvoidSub, fallbackPip,
+                PipLayout.read(prefs, layout || prefs.unchecked != null ? pkg : null, minW, defaultW, maxW, cornerDp));
     }
 
     private static int clamp(int val, int min, int max) {
