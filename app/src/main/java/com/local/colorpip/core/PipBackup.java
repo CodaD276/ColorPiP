@@ -15,6 +15,7 @@ import static com.local.colorpip.core.PipConstants.*;
 
 /** Parse and resolve a complete candidate before opening a preference editor. */
 final class PipBackup {
+    static final int MAX_ENTRIES = 32768;
     static final String SCHEMA = "colorpip_backup_v1";
     private static final Pattern PACKAGE = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+|android");
 
@@ -40,9 +41,10 @@ final class PipBackup {
         return Integer.parseInt(reader.nextString());
     }
 
-    static PrefsStore.ImportPreview parse(String json, Map<String, ?> previous) throws IOException {
+    static PrefsStore.ImportPreview parse(String json, Map<String, ?> previous, boolean currentLoop) throws IOException {
         Map<String, Object> values = new HashMap<>();
         Set<String> fields = new HashSet<>();
+        Boolean loop = null;
         try (JsonReader reader = new JsonReader(new StringReader(json))) {
             reader.beginObject();
             while (reader.hasNext()) {
@@ -60,9 +62,13 @@ final class PipBackup {
                         if (reader.peek() != JsonToken.STRING || reader.nextString().isEmpty())
                             throw new IllegalArgumentException(field);
                         break;
+                    case "highlightLoop":
+                        loop = reader.nextBoolean();
+                        break;
                     case "entries":
                         reader.beginObject();
                         while (reader.hasNext()) {
+                            if (values.size() == MAX_ENTRIES) throw new IllegalArgumentException("too many settings");
                             String key = reader.nextName();
                             Object value = reader.peek() == JsonToken.BOOLEAN ? reader.nextBoolean() : integer(reader);
                             if (values.put(key, value) != null) throw new IllegalArgumentException(key);
@@ -99,11 +105,11 @@ final class PipBackup {
             previous.forEach(values::putIfAbsent);
         }
         validate(values);
-        return new PrefsStore.ImportPreview(previous, values, supplied, complete);
+        return new PrefsStore.ImportPreview(previous, values, supplied, complete, currentLoop, loop);
     }
 
     static void validate(Map<String, Object> values) {
-        if (!unknownKeys(values).isEmpty()) throw new IllegalArgumentException("unknown preference");
+        if (values.size() > MAX_ENTRIES || !unknownKeys(values).isEmpty()) throw new IllegalArgumentException("unknown preference");
     }
 
     // Use the import schema to select exportable fields. Never change live preferences.
@@ -123,7 +129,7 @@ final class PipBackup {
             int colon = key.indexOf(':', PREFIX_APP.length());
             if (colon < 0) continue;
             String pkg = key.substring(PREFIX_APP.length(), colon);
-            if (!PACKAGE.matcher(pkg).matches()) continue;
+            if (pkg.length() > 255 || !PACKAGE.matcher(pkg).matches()) continue;
             packages.add(pkg);
         }
         Set<String> unchecked = new HashSet<>(values.keySet());

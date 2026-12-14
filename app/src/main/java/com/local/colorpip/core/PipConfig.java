@@ -121,8 +121,15 @@ public final class PipConfig {
     }
 
     public static PipConfig defaults() {
+        return defaults(PipConstants.DEFAULT_GLOBAL_ENABLED);
+    }
+
+    // The first install has a valid, empty preference map. A read failure is different.
+    public static final PipConfig UNAVAILABLE = defaults(false);
+
+    private static PipConfig defaults(boolean enabled) {
         return new PipConfig(
-                PipConstants.DEFAULT_GLOBAL_ENABLED,
+                enabled,
                 PipConstants.DEFAULT_CORNER_RADIUS_DP,
                 PipConstants.DEFAULT_WIDTH_PCT,
                 PipConstants.DEFAULT_MIN_WIDTH_PCT,

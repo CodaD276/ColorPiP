@@ -26,3 +26,15 @@ python -X utf8 tests/verify.py --out build/compare --gpu "R3/ColorPiP" "ANGLE" "
 CompatibilityCheck 验证中英文入口、简体中文回退、应用版本与架构、回收列表项及反馈信息。ReviewTest 覆盖 Ijk 返回类型和输出接口。以上测试使用模拟的包信息和播放器，不能代替目标应用实播。
 
 Android 12 和 12L 的补充测试可分别运行 `python tests/robo.py 31 work/android12 StudioCheck CompatibilityCheck ReviewTest` 和 `python tests/robo.py 32 work/android12 StudioCheck CompatibilityCheck ReviewTest`。可通过 `COLORPIP_ROBO_SDK` 指向含有对应 `12-robolectric-*-i7` 与 `12.1-robolectric-*-i7` 子目录的离线依赖目录。
+
+## 1.10.1 维护回归
+
+先运行 verify.py 生成当前生产类，再用独立的模拟宿主验证各项故障。不要把多个宿主的同名类合并到同一个 classpath。
+
+```powershell
+python -X utf8 tests/verify.py --out build/qa --apis 31 32 33 34 35 36 37
+python -X utf8 tests/regression.py build/qa/hosts 31 32 33 34 35 36 37
+python -X utf8 tools/generate_motion.py --check
+```
+
+每个 API 需要对应的本地 android-all-instrumented 缓存。单独运行 robo.py 时可通过 COLORPIP_ROBO_SDK 指定缓存根目录。regression.py 也接受 CP_CACHE_31 至 CP_CACHE_37 分别指定缓存。各版本均验证接口、播放器归属、焦点、延迟关窗、菜单、系统配置、备份和图标请求合并。API 36、37 另测失效取样和输出色彩变化。模拟接口和本地绘制不代表具体 ROM、视频平台、硬件解码或 HDR 输出已通过实机验证。

@@ -27,8 +27,17 @@ public final class ProcessProbe {
         public final String versionName;
         public final int versionCode;
         public final boolean ready;
+        public final Boolean configReadable, aspectAttached, aspectUsed;
 
         public Reply(State state, String versionName, int versionCode, boolean ready) {
+            this(state, versionName, versionCode, ready, null, null, null);
+        }
+
+        Reply(State state, String versionName, int versionCode, boolean ready,
+                Boolean configReadable, Boolean aspectAttached, Boolean aspectUsed) {
+            this.configReadable = configReadable;
+            this.aspectAttached = aspectAttached;
+            this.aspectUsed = aspectUsed;
             this.state = state;
             this.versionName = versionName;
             this.versionCode = versionCode;
@@ -49,12 +58,20 @@ public final class ProcessProbe {
 
     /** Consume every probe, even an unordered or untrusted one, before config handling. */
     public static boolean respond(BroadcastReceiver receiver, Intent intent, boolean ready) {
+        return respond(receiver, intent, ready, null, null, null);
+    }
+
+    public static boolean respond(BroadcastReceiver receiver, Intent intent, boolean ready,
+            Boolean readable, Boolean aspectAttached, Boolean aspectUsed) {
         if (!ACTION.equals(intent.getAction())) return false;
         if (receiver.isOrderedBroadcast() && ConfigSignals.trusted(receiver)) {
             Bundle status = new Bundle();
             status.putString(NAME, PipConstants.MODULE_VERSION_NAME);
             status.putInt(CODE, PipConstants.MODULE_VERSION_CODE);
-            status.putBoolean(READY, ready);
+            status.putBoolean(READY, ready && !Boolean.FALSE.equals(readable));
+            if (readable != null) status.putBoolean("prefs_readable", readable);
+            if (aspectAttached != null) status.putBoolean("aspect_attached", aspectAttached);
+            if (aspectUsed != null) status.putBoolean("aspect_used", aspectUsed);
             receiver.setResult(Activity.RESULT_OK, null, status);
         }
         return true;
@@ -113,6 +130,12 @@ public final class ProcessProbe {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private static Boolean flag(Bundle data, String key) {
+        Object value = data.get(key);
+        return value instanceof Boolean ? (Boolean) value : null;
+    }
+
     @SuppressWarnings("deprecation") // Require a boolean, not a default false on a type mismatch.
     private static Reply decode(Bundle data) {
         if (data != null) {
@@ -121,7 +144,8 @@ public final class ProcessProbe {
             Object ready = data.get(READY);
             if (version != null && version.length() <= 48 && version.matches("[0-9][0-9a-zA-Z.+_-]*")
                     && code > 0 && ready instanceof Boolean)
-                return new Reply(State.REPLIED, version, code, (Boolean) ready);
+                return new Reply(State.REPLIED, version, code, (Boolean) ready,
+                        flag(data, "prefs_readable"), flag(data, "aspect_attached"), flag(data, "aspect_used"));
         }
         return new Reply(State.UNAVAILABLE);
     }

@@ -45,7 +45,7 @@ public class DiagnosticEvidenceCheck {
         b.putBoolean("alive", true);
         b.putInt("version_code", CODE);
         b.putString("version_name", VERSION);
-        b.putBoolean("shell_supported", true);
+        b.putBoolean("shell_supported", true); b.putString("shell_runtime", "PiP2");
         b.putBoolean("prefs_readable", true);
         r.readSystemUi(true, b);
         r.processes.put(DiagnosticEvidence.FRAMEWORK, CURRENT);
@@ -137,7 +137,7 @@ public class DiagnosticEvidenceCheck {
             r.processes.put(PipConstants.BILI_PACKAGE, new Reply(State.REPLIED, VERSION, CODE, false));
             e = new DiagnosticEvidence(h, r);
             assertTrue(e.readinessUnknown);
-            assertTrue(e.players.contains(h.getString(R.string.diag_ready_unknown)));
+            assertTrue(e.players.contains(h.getString(R.string.cp_not_ready)));
             assertTrue(e.players.contains(h.getString(R.string.diag_loaded)));
             r.appItems.clear();
             assertEquals(h.getString(R.string.no_target_installed), new DiagnosticEvidence(h, r).players);

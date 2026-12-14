@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cp_not_ready">未就绪</string>
+    <string name="cp_read_ok">配置可读。</string>
+    <string name="cp_read_fail">配置暂时不可读，保留系统操作。请检查权限并重新同步。</string>
+    <string name="cp_aspect_fallback">比例扩展未接入，使用系统范围。</string>
+    <string name="cp_aspect_used">比例扩展已接入，本次启动后有调用记录。</string>
+    <string name="cp_aspect_ready">比例扩展已接入，尚未收到匹配的请求。</string>
+    <string name="cp_menu_wait">菜单接口已接入，尚未观察到菜单显示。</string>
+    <string name="cp_menu_used">本次启动后已收到显示菜单的请求。</string>
+    <string name="cp_stock_expand">自定义全屏操作不可用，保留系统按钮。</string>
+    <string name="cp_backup_note">包含小窗参数、应用配置和高光循环设置。界面语言与 LSPosed 作用域保持本机设置。</string>
+    <string name="cp_loop_import">同时恢复高光循环设置。</string>
+    <string name="cp_backup_limit">备份超过 2 MiB 或 32768 项，请先精简应用配置。</string>
+    <string name="cp_read_error">无法读取备份，请检查文件和访问权限。</string>
+    <string name="cp_keep_loop">恢复配置并保留当前高光模式</string>
+</resources>

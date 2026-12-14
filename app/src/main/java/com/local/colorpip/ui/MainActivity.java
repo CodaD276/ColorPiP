@@ -45,7 +45,7 @@ import com.local.colorpip.core.PipConstants;
 import com.local.colorpip.core.ConfigSignals;
 import com.local.colorpip.core.PrefsStore;
 
-import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.HashMap;
@@ -95,6 +95,9 @@ public class MainActivity extends AppearanceActivity {
 
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    // An Activity is scoped to one Android user. A package change invalidates both maps.
+    private final Map<String, Set<ImageView>> waitingIcons = new HashMap<>();
+    private final ExecutorService documents = Executors.newSingleThreadExecutor();
     private final LruCache<String, Drawable> iconCache = new LruCache<>(72);
     private AppConfigSheetDialog appSheet;
 
@@ -197,6 +200,8 @@ public class MainActivity extends AppearanceActivity {
         unregisterReceiver(packageChanges);
         packageReader.shutdownNow();
         executor.shutdownNow();
+        waitingIcons.clear();
+        documents.shutdown();
         super.onDestroy();
     }
 
@@ -207,57 +212,66 @@ public class MainActivity extends AppearanceActivity {
             return;
         }
         Uri uri = data.getData();
-        if (requestCode == REQ_BACKUP_EXPORT) {
-            String json = prefsStore.exportToJsonString();
-            if (json == null) {
-                Toast.makeText(this, getString(R.string.export_error), Toast.LENGTH_SHORT).show();
-                return;
-            }
-            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                if (os != null) {
-                    os.write(json.getBytes(StandardCharsets.UTF_8));
-                    os.flush();
-                    Toast.makeText(this, getString(R.string.backup_saved), Toast.LENGTH_SHORT).show();
-                }
-            } catch (Throwable t) {
-                Toast.makeText(this, getString(R.string.export_failure) + t.getMessage(), Toast.LENGTH_SHORT).show();
-            }
-        } else if (requestCode == REQ_BACKUP_IMPORT) {
-            try (InputStream is = getContentResolver().openInputStream(uri)) {
-                if (is == null) {
-                    return;
-                }
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = is.read(buf)) != -1) {
-                    baos.write(buf, 0, n);
-                    if (baos.size() > 512 * 1024) {
-                        Toast.makeText(this, getString(R.string.file_too_large), Toast.LENGTH_SHORT).show();
-                        return;
+        if (requestCode != REQ_BACKUP_EXPORT && requestCode != REQ_BACKUP_IMPORT) return;
+        documents.execute(() -> {
+            try {
+                if (requestCode == REQ_BACKUP_EXPORT) {
+                    byte[] bytes = prefsStore.exportDocument().getBytes(StandardCharsets.UTF_8);
+                    // Validate before opening a destination which may truncate an existing document.
+                    try (OutputStream stream = getContentResolver().openOutputStream(uri, "wt")) {
+                        if (stream == null) throw new IOException();
+                        stream.write(bytes);
                     }
+                    documentMessage(R.string.backup_saved);
+                } else {
+                    String raw;
+                    try (InputStream stream = getContentResolver().openInputStream(uri)) {
+                        if (stream == null) throw new IOException();
+                        raw = PrefsStore.readDocument(stream);
+                    }
+                    PrefsStore.ImportPreview preview = prefsStore.previewImport(raw);
+                    mainHandler.post(() -> showImportPreview(preview));
                 }
-                String raw = new String(baos.toByteArray(), StandardCharsets.UTF_8);
-                PrefsStore.ImportPreview preview = prefsStore.previewImport(raw);
-                if (preview == null) {
-                    reportSave(PrefsStore.ImportResult.INVALID);
-                    return;
-                }
-                String summary = preview.complete ? getString(R.string.replace_notice) : getString(R.string.merge_notice);
-                StudioSheet sheet = new StudioSheet(this, palette, preview.complete ? getString(R.string.replace_backup) : getString(R.string.merge_backup))
-                        .note(summary + getString(R.string.file_summary, preview.supplied, preview.changed, preview.removed));
-                sheet.submit(preview.complete ? getString(R.string.replace) : getString(R.string.merge), true, () -> {
-                    PrefsStore.ImportResult result = prefsStore.restore(preview);
-                    if (!reportSave(result)) return false;
-                    if (result == PrefsStore.ImportResult.SAVED) notifySaved();
-                    recreate();
-                    return true;
-                });
-                sheet.secondary(getString(R.string.cancel), () -> {}).show();
-            } catch (Throwable t) {
-                Toast.makeText(this, getString(R.string.import_failure) + t.getMessage(), Toast.LENGTH_SHORT).show();
+            } catch (PrefsStore.BackupTooLarge limit) {
+                documentMessage(R.string.cp_backup_limit);
+            } catch (IOException | RuntimeException error) {
+                documentMessage(requestCode == REQ_BACKUP_EXPORT ? R.string.export_error : R.string.cp_read_error);
             }
+        });
+    }
+
+    private void documentMessage(int message) {
+        mainHandler.post(() -> {
+            if (!isDestroyed() && !isFinishing()) Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void showImportPreview(PrefsStore.ImportPreview preview) {
+        if (isDestroyed() || isFinishing()) return;
+        if (preview == null) {
+            reportSave(PrefsStore.ImportResult.INVALID);
+            return;
         }
+        String summary = getString(preview.complete ? R.string.replace_notice : R.string.merge_notice)
+                + getString(R.string.file_summary, preview.supplied, preview.changed, preview.removed);
+        if (preview.changesLoop()) summary += "\n" + getString(R.string.cp_loop_import);
+        StudioSheet sheet = new StudioSheet(this, palette,
+                getString(preview.complete ? R.string.replace_backup : R.string.merge_backup)).note(summary);
+        sheet.primary(getString(preview.complete ? R.string.replace : R.string.merge), () -> restoreDocument(preview, true));
+        if (preview.changesLoop())
+            sheet.secondary(getString(R.string.cp_keep_loop), () -> restoreDocument(preview, false));
+        sheet.secondary(getString(R.string.cancel), () -> {}).show();
+    }
+
+    private void restoreDocument(PrefsStore.ImportPreview preview, boolean motion) {
+        documents.execute(() -> {
+            PrefsStore.ImportResult result = prefsStore.restore(preview, motion);
+            mainHandler.post(() -> {
+                if (isDestroyed() || isFinishing() || !reportSave(result)) return;
+                if (result == PrefsStore.ImportResult.SAVED) notifySaved();
+                recreate();
+            });
+        });
     }
 
     @SuppressWarnings("deprecation")
@@ -681,7 +695,7 @@ public class MainActivity extends AppearanceActivity {
 
     private void showBackupSettings() {
         new StudioSheet(this, palette, getString(R.string.backups))
-                .option(getString(R.string.export_all), R.drawable.ic_cp_box, null, false, this::launchBackupExport)
+                .option(getString(R.string.export_all), R.drawable.ic_cp_box, getString(R.string.cp_backup_note), false, this::launchBackupExport)
                 .option(getString(R.string.restore_backup), R.drawable.ic_cp_restore, getString(R.string.restore_backup_note), false, this::launchBackupImport)
                 .danger(getString(R.string.reset_global), () -> new StudioSheet(this, palette, getString(R.string.reset_global_confirm))
                         .note(getString(R.string.reset_global_note))
@@ -855,8 +869,8 @@ public class MainActivity extends AppearanceActivity {
             @Override
             public void run() {
                 if (gen == pingGeneration && !handled[0]) {
-                    // A delayed reply for this generation can still clear the warning.
-                    showStatus(getString(SystemUiStatus.OFFLINE.label), false);
+                    handled[0] = true;
+                    showStatus(getString(R.string.diag_timeout), false);
                 }
             }
         }, DiagnosticsActivity.PING_TIMEOUT_MS);
@@ -869,6 +883,7 @@ public class MainActivity extends AppearanceActivity {
             if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
                     && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
             iconCache.remove(pkg);
+            waitingIcons.remove(pkg);
             refreshPackage(pkg);
         }
     };
@@ -1127,16 +1142,27 @@ public class MainActivity extends AppearanceActivity {
             iconView.setTag(pkg);
             iconView.setImageDrawable(cached);
             if (cached != null || executor.isShutdown()) return;
+            Set<ImageView> views = waitingIcons.get(pkg);
+            if (views != null) {
+                views.add(iconView);
+                return;
+            }
+            Set<ImageView> request = new HashSet<>();
+            request.add(iconView);
+            waitingIcons.put(pkg, request);
             executor.execute(() -> {
-                try {
-                    Drawable loaded = pm.getApplicationIcon(pkg);
-                    iconCache.put(pkg, loaded);
-                    mainHandler.post(() -> {
-                        if (!isDestroyed() && pkg.equals(iconView.getTag())) iconView.setImageDrawable(loaded);
-                    });
-                } catch (PackageManager.NameNotFoundException removed) {
-                    // The app was uninstalled between enumeration and binding.
-                }
+                Drawable icon;
+                try { icon = pm.getApplicationIcon(pkg); }
+                catch (PackageManager.NameNotFoundException | RuntimeException removed) { icon = null; }
+                Drawable result = icon;
+                mainHandler.post(() -> {
+                    if (waitingIcons.get(pkg) != request) return;
+                    waitingIcons.remove(pkg);
+                    if (result == null || isDestroyed()) return;
+                    iconCache.put(pkg, result);
+                    for (ImageView target : request)
+                        if (pkg.equals(target.getTag())) target.setImageDrawable(result);
+                });
             });
         }
     }

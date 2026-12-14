@@ -62,7 +62,6 @@ import com.local.colorpip.core.PipConstants;
 import com.local.colorpip.ui.IosLiquidGlassDrawable;
 import com.local.colorpip.ui.IosPipLayoutMetrics;
 
-import java.io.File;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -74,7 +73,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
@@ -114,12 +112,11 @@ public final class SystemUiPipHook {
     private static final class OrigMenuSnapshot {
         View viewRoot;
         Drawable origViewRootBg;
-        Drawable origMenuBgDrawable;
+        Drawable origMenuBg;
         Drawable origMenuContainerBg;
-        ViewGroup.LayoutParams dismissLp;
-        int dismissPadL, dismissPadT, dismissPadR, dismissPadB;
-        Drawable dismissBg;
-        float dismissElevation, dismissZ;
+        OriginalAction dismiss;
+        MenuExpansion expansion;
+        ScrimCorners scrim, containerScrim;
         Drawable dismissSrc;
         int settingsVis;
         View stockExpandContainer;
@@ -164,11 +161,10 @@ public final class SystemUiPipHook {
         }
     }
 
-    private static XSharedPreferences prefs;
     private static ClassLoader sysUiClassLoader;
     private static volatile long lastReloadMs;
     private static volatile String activePipPkg;
-    private static volatile PipConfig cachedConfig = PipConfig.defaults();
+    private static volatile PipConfig cachedConfig = PipConfig.UNAVAILABLE;
     private static boolean loggedG2Corner;
     private static final String EXTRA_SESSION = "colorpip.media.session";
     private static final PipPlaybackTimeline PLAYBACK = new PipPlaybackTimeline();
@@ -176,6 +172,8 @@ public final class SystemUiPipHook {
     private static final String LEGACY_PIP = "com.android.wm.shell.pip";
     private static volatile String activeShell = "";
     private static boolean pip2Available, legacyAvailable;
+    private static volatile boolean pip2MenuAttached, legacyMenuAttached;
+    private static volatile String lastMenu = "";
     private static final PipWindow.Sizes SIZES = new PipWindow.Sizes();
 
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -194,7 +192,6 @@ public final class SystemUiPipHook {
 
     public static void install(ClassLoader cl) {
         sysUiClassLoader = cl;
-        prefs = new XSharedPreferences(PipConstants.MODULE_PACKAGE, PipConstants.PREFS_NAME);
         reloadConfig(true);
         pip2Available = hasPhoneMenu(cl, PIP2);
         legacyAvailable = hasPhoneMenu(cl, LEGACY_PIP);
@@ -248,6 +245,83 @@ public final class SystemUiPipHook {
         }
     }
 
+    // Fullscreen is optional. A Shell with only the basic menu ABI keeps its own button.
+    static boolean hasExpandAction() {
+        Object view = getFieldValue(activeMenuControllerRef.get(), "mPipMenuView");
+        if (view instanceof View) {
+            OrigMenuSnapshot snapshot = (OrigMenuSnapshot) ((View)view).getTag(TAG_ORIG_STYLE);
+            if (snapshot != null) return snapshot.expansion != null;
+            return MenuExpansion.resolve(view.getClass()) != null;
+        }
+        return (pip2Available && !LEGACY_PIP.equals(activeShell) && hasExpandAction(PIP2))
+                || (legacyAvailable && !PIP2.equals(activeShell) && hasExpandAction(LEGACY_PIP));
+    }
+
+    private static boolean hasExpandAction(String namespace) {
+        Class<?> view = XposedHelpers.findClassIfExists(namespace + ".phone.PipMenuView", sysUiClassLoader);
+        return view != null && MenuExpansion.resolve(view) != null;
+    }
+
+    static final class MenuExpansion {
+        final Method hide, expand;
+        private MenuExpansion(Class<?> menu) throws ReflectiveOperationException {
+            hide = menu.getDeclaredMethod("hideMenu", Runnable.class, boolean.class, boolean.class, int.class);
+            expand = menu.getDeclaredField("mController").getType().getDeclaredMethod("onPipExpand");
+            if (hide.getReturnType() != void.class || expand.getReturnType() != void.class
+                    || java.lang.reflect.Modifier.isStatic(hide.getModifiers())
+                    || java.lang.reflect.Modifier.isStatic(expand.getModifiers()))
+                throw new NoSuchMethodException();
+            hide.setAccessible(true);
+            expand.setAccessible(true);
+        }
+
+        static MenuExpansion resolve(Class<?> menu) {
+            try { return new MenuExpansion(menu); }
+            catch (ReflectiveOperationException | RuntimeException | LinkageError missing) { return null; }
+        }
+
+        static void hideForLock(ViewGroup menu) {
+            if (!getConfig().globalEnabled || !isMenuActiveOrShowing(menu)) return;
+            OrigMenuSnapshot snapshot = (OrigMenuSnapshot)menu.getTag(TAG_ORIG_STYLE);
+            if (snapshot == null || snapshot.expansion == null) {
+                callMethodZero(menu, "hideMenu");
+                return;
+            }
+            try {
+                snapshot.expansion.hide.invoke(menu, null, false, true, 0);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                // Do not replay an already dispatched hide. The glass layer still detaches.
+                snapshot.expansion = null;
+            }
+        }
+
+        static void click(ViewGroup menu, View button) {
+            OrigMenuSnapshot snapshot = (OrigMenuSnapshot)menu.getTag(TAG_ORIG_STYLE);
+            Object controller = getFieldValue(menu, "mController");
+            if (snapshot == null || snapshot.expansion == null || controller == null || !getConfig().globalEnabled
+                    || !isMenuActiveOrShowing(menu) || getFieldValue(controller, "mPipMenuView") != menu
+                    || Boolean.TRUE.equals(menu.getTag(TAG_EXPANDING))) return;
+            menu.setTag(TAG_EXPANDING, Boolean.TRUE);
+            MenuExpansion action = snapshot.expansion;
+            try {
+                // Hiding and expansion are independent. Only the latter transfers the task.
+                action.hide.invoke(menu, null, false, true, ValueAnimator.areAnimatorsEnabled() ? 1 : 0);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                snapshot.expansion = null;
+            }
+            try {
+                action.expand.invoke(controller);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                snapshot.expansion = null;
+            }
+            if (snapshot.expansion == null) {
+                button.setVisibility(View.GONE);
+                if (snapshot.stockExpandContainer != null)
+                    snapshot.stockExpandContainer.setVisibility(snapshot.stockExpandVis);
+            }
+        }
+    }
+
     private static boolean hasActionResolver(Class<?> controller) {
         try {
             return List.class.isAssignableFrom(controller.getDeclaredMethod("resolveMenuActions").getReturnType());
@@ -272,16 +346,8 @@ public final class SystemUiPipHook {
         if (!force && (now - lastReloadMs) < PREFS_RELOAD_INTERVAL_MS) {
             return cachedConfig;
         }
+        cachedConfig = HookPreferences.read(activePipPkg);
         lastReloadMs = now;
-        try {
-            if (prefs != null) {
-                File f = prefs.getFile();
-                if (f != null && f.canRead()) {
-                    prefs.reload();
-                    cachedConfig = PipConfig.resolve(prefs, activePipPkg);
-                }
-            }
-        } catch (Throwable ignored) {}
         return cachedConfig;
     }
 
@@ -432,6 +498,33 @@ public final class SystemUiPipHook {
     private static Size appliedRotationSize;
     private static float rotationAspect;
 
+    static void fitRotationBounds(Object owner, Rect candidate) {
+        Object state = getFieldValue(owner, "mPipBoundsState");
+        Object bounds = callMethodZero(state, "getBounds");
+        Object minimum = callMethodZero(state, "getMinSize");
+        Object maximum = callMethodZero(state, "getMaxSize");
+        Object ratio = callMethodZero(state, "getAspectRatio");
+        Object token = callMethodZero(getFieldValue(owner, "mPipTransitionState"), "getPipTaskToken");
+        if (!(bounds instanceof Rect) || !(minimum instanceof Point) || !(maximum instanceof Point)
+                || !(ratio instanceof Float) || token == null || ((Rect)bounds).isEmpty()) return;
+        Rect current = (Rect)bounds;
+        Point min = (Point)minimum, max = (Point)maximum;
+        if (min.x <= 0 || min.y <= 0 || min.x > max.x || min.y > max.y) return;
+        Size size = new Size(current.width(), current.height());
+        if (!token.equals(rotationTask) || rotationAspect != (Float)ratio || !size.equals(appliedRotationSize)) {
+            rotationTask = token;
+            rotationAspect = (Float)ratio;
+            preferredRotationSize = size;
+        }
+        // Shell recomputed both endpoints for this display. Keep its exact rounded
+        // endpoint when folding, restoring the user's preference when it fits again.
+        int w = preferredRotationSize.getWidth(), h = preferredRotationSize.getHeight();
+        if (w < min.x || h < min.y) { w = min.x; h = min.y; }
+        else if (w > max.x || h > max.y) { w = max.x; h = max.y; }
+        candidate.set(0, 0, w, h);
+        appliedRotationSize = new Size(w, h);
+    }
+
     private static void hookRotationSizing(ClassLoader cl) {
         Class<?> controller = XposedHelpers.findClassIfExists(
                 "com.android.wm.shell.pip2.phone.PipController", cl);
@@ -445,29 +538,8 @@ public final class SystemUiPipHook {
                     if (owner == null || getFieldValue(owner, "mPipBoundsAlgorithm") != param.thisObject) return;
                     Rect candidate = (Rect) param.args[0];
                     if (candidate == null || candidate.isEmpty() || candidate.left != 0 || candidate.top != 0) return;
-                    Object state = getFieldValue(owner, "mPipBoundsState");
-                    Object bounds = callMethodZero(state, "getBounds");
-                    Object maximum = callMethodZero(state, "getMaxSize");
-                    Object ratio = callMethodZero(state, "getAspectRatio");
-                    Object token = callMethodZero(getFieldValue(owner, "mPipTransitionState"), "getPipTaskToken");
-                    if (!(bounds instanceof Rect) || !(maximum instanceof Point) || !(ratio instanceof Float)
-                            || token == null || ((Rect) bounds).isEmpty()) return;
-                    Rect current = (Rect) bounds;
-                    Point limit = (Point) maximum;
-                    if (limit.x <= 0 || limit.y <= 0) return;
                     rotatingController.remove();
-                    Size size = new Size(current.width(), current.height());
-                    if (!token.equals(rotationTask) || rotationAspect != (Float) ratio || !size.equals(appliedRotationSize)) {
-                        rotationTask = token;
-                        rotationAspect = (Float) ratio;
-                        preferredRotationSize = size;
-                    }
-                    double scale = Math.min(1d, Math.min((double) limit.x / preferredRotationSize.getWidth(),
-                            (double) limit.y / preferredRotationSize.getHeight()));
-                    int w = Math.max(1, (int) Math.round(preferredRotationSize.getWidth() * scale));
-                    int h = Math.max(1, (int) Math.round(preferredRotationSize.getHeight() * scale));
-                    candidate.set(0, 0, w, h);
-                    appliedRotationSize = new Size(w, h);
+                    fitRotationBounds(owner, candidate);
                 }
             });
             XposedHelpers.findAndHookMethod(controller, "updateBoundsOnDisplayChange", float.class, new XC_MethodHook() {
@@ -519,7 +591,7 @@ public final class SystemUiPipHook {
                     protected void afterHookedMethod(MethodHookParam param) {
                         PipConfig cfg = reloadConfig(false);
                         if (cfg.globalEnabled) {
-                            param.setResult(resolveEffectiveDefaultFraction(cfg));
+                            param.setResult(cfg.defaultWidthPct / 100f);
                         }
                     }
                 });
@@ -535,7 +607,7 @@ public final class SystemUiPipHook {
                         return;
                     }
                     float ar = safeAspectRatio(param.args[0]);
-                    Size computed = computeConfiguredSize(param.thisObject, ar, cfg.minWidthPct / 100f, false);
+                    Size computed = computeConfiguredSize(param.thisObject, ar, SizeKind.MIN);
                     if (computed != null) {
                         param.setResult(computed);
                     }
@@ -550,8 +622,7 @@ public final class SystemUiPipHook {
                         return;
                     }
                     float ar = safeAspectRatio(param.args[0]);
-                    Size computed = computeConfiguredSize(
-                            param.thisObject, ar, resolveEffectiveDefaultFraction(cfg), false);
+                    Size computed = computeConfiguredSize(param.thisObject, ar, SizeKind.DEFAULT);
                     if (computed != null) {
                         param.setResult(computed);
                     }
@@ -566,7 +637,7 @@ public final class SystemUiPipHook {
                         return;
                     }
                     float ar = safeAspectRatio(param.args[0]);
-                    Size computed = computeConfiguredSize(param.thisObject, ar, cfg.maxWidthPct / 100f, true);
+                    Size computed = computeConfiguredSize(param.thisObject, ar, SizeKind.MAX);
                     if (computed != null) {
                         param.setResult(computed);
                     }
@@ -577,7 +648,9 @@ public final class SystemUiPipHook {
         }
     }
 
-    private static Size computeConfiguredSize(Object sizeSpecSource, float aspectRatio, float fraction, boolean maximum) {
+    enum SizeKind { MIN, DEFAULT, MAX }
+
+    static Size computeConfiguredSize(Object sizeSpecSource, float aspectRatio, SizeKind kind) {
         try {
             Object layoutState = getFieldValue(sizeSpecSource, "pipDisplayLayoutState");
             if (layoutState == null) {
@@ -610,7 +683,14 @@ public final class SystemUiPipHook {
             float textUnit = ctx == null ? 12f : android.util.TypedValue.applyDimension(
                     android.util.TypedValue.COMPLEX_UNIT_SP, 12f, ctx.getResources().getDisplayMetrics());
             float limit = PipSizing.maximumFraction(dw, dh, aspectRatio, cfg.maxWidthPct / 100f);
-            fraction = maximum ? limit : Math.min(fraction, limit);
+            float fraction = cfg.minWidthPct / 100f;
+            if (kind == SizeKind.MAX) fraction = limit;
+            else if (kind == SizeKind.DEFAULT) {
+                fraction = cfg.rememberPipSize
+                        ? SIZES.resolve(displayId(layoutState), cfg.hasLayoutOverride ? activePipPkg : null,
+                                cfg.minWidthPct, cfg.defaultWidthPct, limit)
+                        : cfg.defaultWidthPct / 100f;
+            }
             int[] size = PipSizing.dimensions(dw, dh, safeW, safeH, aspectRatio, fraction,
                     density, textUnit, cfg.allowTinyPip);
             return new Size(size[0], size[1]);
@@ -619,30 +699,21 @@ public final class SystemUiPipHook {
         }
     }
 
-    private static float resolveEffectiveDefaultFraction(PipConfig cfg) {
-        if (!cfg.rememberPipSize) return cfg.defaultWidthPct / 100f;
-        return SIZES.resolve(cfg.hasLayoutOverride ? activePipPkg : null,
-                cfg.minWidthPct, cfg.defaultWidthPct, cfg.maxWidthPct);
+    private static int displayId(Object layout) {
+        Object id = callMethodZero(layout, "getDisplayId");
+        return id instanceof Integer ? (Integer)id : android.view.Display.DEFAULT_DISPLAY;
     }
 
-    private static void recordRememberedSize(Rect bounds) {
-        if (bounds == null || bounds.width() <= 0) {
-            return;
-        }
-        Object bs = activeBoundsStateRef.get();
-        Object dbObj = (bs != null) ? callMethodZero(bs, "getDisplayBounds") : null;
-        if (!(dbObj instanceof Rect)) {
-            return;
-        }
-        Rect db = (Rect) dbObj;
-        int shortEdge = Math.min(db.width(), db.height());
-        if (shortEdge <= 0) {
-            return;
-        }
-        float frac = PipSizing.fractionFor(bounds.width(), bounds.height(), shortEdge);
+    static void recordRememberedSize(Object scheduler, Rect bounds) {
         PipConfig cfg = getConfig();
-        if (cfg.rememberPipSize)
-            SIZES.record(cfg.hasLayoutOverride ? activePipPkg : null, frac, cfg.defaultWidthPct);
+        if (!cfg.rememberPipSize || bounds.isEmpty()) return;
+        Object layout = getFieldValue(scheduler, "mPipDisplayLayoutState");
+        if (layout == null) layout = getFieldValue(activeTouchHandlerRef.get(), "mPipDisplayLayoutState");
+        Object db = callMethodZero(layout != null ? layout : activeBoundsStateRef.get(), "getDisplayBounds");
+        if (!(db instanceof Rect) || ((Rect)db).isEmpty()) return;
+        int shortEdge = Math.min(((Rect)db).width(), ((Rect)db).height());
+        float fraction = PipSizing.fractionFor(bounds.width(), bounds.height(), shortEdge);
+        SIZES.record(displayId(layout), cfg.hasLayoutOverride ? activePipPkg : null, fraction, cfg.defaultWidthPct);
     }
 
     private static void hookDoubleTapResize(ClassLoader cl) {
@@ -1142,10 +1213,7 @@ public final class SystemUiPipHook {
                                 Object view = controller == null ? null : getFieldValue(controller, "mPipMenuView");
                                 if (view instanceof ViewGroup) {
                                     ViewGroup menu = (ViewGroup)view;
-                                    if (isMenuActiveOrShowing(menu)) {
-                                        try { XposedHelpers.callMethod(menu, "hideMenu", null, false, true, 0); }
-                                        catch (RuntimeException ignored) {}
-                                    }
+                                    MenuExpansion.hideForLock(menu);
                                     concealMenuGlass(menu, 0);
                                 }
                             };
@@ -1170,11 +1238,15 @@ public final class SystemUiPipHook {
                             reply.putBoolean("alive", true);
                             reply.putInt("version_code", PipConstants.MODULE_VERSION_CODE);
                             reply.putString("version_name", PipConstants.MODULE_VERSION_NAME);
-                            File pf = (prefs != null) ? prefs.getFile() : null;
-                            reply.putBoolean("prefs_readable", pf != null && pf.canRead());
+                            reply.putBoolean("prefs_readable", cachedConfig != PipConfig.UNAVAILABLE);
+                            String shell = activeShell;
+                            reply.putBoolean("expand_supported", hasExpandAction());
                             reply.putBoolean("shell_supported", pip2Available || legacyAvailable);
-                            reply.putString("shell_runtime", PIP2.equals(activeShell) ? "PiP2"
-                                    : LEGACY_PIP.equals(activeShell) ? "PiP" : "");
+                            reply.putBoolean("menu_attached", PIP2.equals(shell) ? pip2MenuAttached
+                                    : LEGACY_PIP.equals(shell) ? legacyMenuAttached : pip2MenuAttached || legacyMenuAttached);
+                            reply.putBoolean("menu_used", !shell.isEmpty() && shell.equals(lastMenu));
+                            reply.putString("shell_runtime", PIP2.equals(shell) ? "PiP2"
+                                    : LEGACY_PIP.equals(shell) ? "PiP" : "");
                             reply.putBoolean("g2_ready", probeG2Support(sysUiClassLoader));
                             reply.putString("optics_status", PipOptics.status());
                             reply.putString(ControlSource.KEY, currentControlSource().name());
@@ -1230,7 +1302,8 @@ public final class SystemUiPipHook {
             boolean defaultChanged = previous.defaultWidthPct != cfg.defaultWidthPct
                     || previous.hasLayoutOverride != cfg.hasLayoutOverride;
             bindCompletion(activeMenuControllerRef.get(), cfg.globalEnabled && cfg.closeOnCompletion);
-            if (PipConstants.KEY_MENU_APPEARANCE.equals(changedKey)) {
+            if (previous.globalEnabled && cfg.globalEnabled
+                    && PipConstants.KEY_MENU_APPEARANCE.equals(changedKey)) {
                 Object controller = activeMenuControllerRef.get();
                 Object menu = controller == null ? null : getFieldValue(controller, "mPipMenuView");
                 if (menu instanceof ViewGroup) refreshMenuTint((ViewGroup)menu, cfg);
@@ -1259,7 +1332,8 @@ public final class SystemUiPipHook {
             if (!cfg.globalEnabled || cfg.springPreset == PipConstants.SPRING_PRESET_NATIVE) MOTION.restore();
             else if (mh != null) applySpringConfig(mh);
 
-            boolean isInPip = ts != null && Boolean.TRUE.equals(callMethodZero(ts, "isInPip"));
+            Object owner = ts != null ? ts : getFieldValue(th, "mPipTaskOrganizer");
+            boolean isInPip = Boolean.TRUE.equals(callMethodZero(owner, "isInPip"));
             if (!cfg.globalEnabled) {
                 PipClose.detach(activeMenuControllerRef.get());
                 PLAYBACK.newTask();
@@ -1366,7 +1440,6 @@ public final class SystemUiPipHook {
             if (mc != null) {
                 Object menuView = getFieldValue(mc, "mPipMenuView");
                 if (menuView != null) {
-                    applyMenuScrimCornerRadius(menuView, cornerPx);
                     applyMenuStyleLayout(menuView, cfg, 0, 0, true);
                 }
             }
@@ -1540,7 +1613,7 @@ public final class SystemUiPipHook {
                         if (newBounds.isEmpty()) {
                             return;
                         }
-                        recordRememberedSize(newBounds);
+                        recordRememberedSize(param.thisObject, newBounds);
                     }
                 });
                 hookedAny = true;
@@ -1809,7 +1882,7 @@ public final class SystemUiPipHook {
                     }
                 }
             });
-            XposedHelpers.findAndHookMethod(
+            boolean actions = XposedHelpers.findAndHookMethod(
                     menuCls,
                     "updateActionViews",
                     int.class,
@@ -1820,11 +1893,6 @@ public final class SystemUiPipHook {
                             PipConfig cfg = getConfig();
                             if (!cfg.globalEnabled || param.thisObject == null) {
                                 return;
-                            }
-                            if (param.thisObject instanceof View) {
-                                applyMenuScrimCornerRadius(
-                                        param.thisObject,
-                                        dpToPx(((View) param.thisObject).getContext(), cfg.cornerRadiusDp));
                             }
                             Object agObj = getFieldValue(param.thisObject, "mActionsGroup");
                             if (agObj instanceof ViewGroup) {
@@ -1871,8 +1939,8 @@ public final class SystemUiPipHook {
                             applyMenuStyleLayout(param.thisObject, cfg,
                                     mr != null ? mr.width() : 0, mr != null ? mr.height() : 0, true);
                         }
-                    });
-            XposedHelpers.findAndHookMethod(
+                    }) != null;
+            boolean show = XposedHelpers.findAndHookMethod(
                     menuCls,
                     "showMenu",
                     int.class,
@@ -1892,10 +1960,8 @@ public final class SystemUiPipHook {
                                         targetState != 0 ? Boolean.TRUE : Boolean.FALSE);
                             }
                             PipConfig cfg = getConfig();
+                            if (targetState > 0) lastMenu = namespace;
                             if (cfg.globalEnabled && param.thisObject instanceof View) {
-                                applyMenuScrimCornerRadius(
-                                        param.thisObject,
-                                        dpToPx(((View) param.thisObject).getContext(), cfg.cornerRadiusDp));
                                 // OEMs may omit USER_PRESENT after a fast unlock.
                                 if (targetState > 0 && !visualScreenReady) {
                                     visualScreenReady = PipDisplay.isVisible(((View) param.thisObject).getContext());
@@ -1954,7 +2020,9 @@ public final class SystemUiPipHook {
                                 }
                             }
                         }
-                    });
+                    }) != null;
+            if (PIP2.equals(namespace)) pip2MenuAttached = actions && show;
+            else legacyMenuAttached = actions && show;
             try {
                 XposedHelpers.findAndHookMethod(
                         menuCls,
@@ -1980,7 +2048,7 @@ public final class SystemUiPipHook {
                                 int animType = (param.args != null && param.args.length > 3
                                         && param.args[3] instanceof Integer)
                                         ? (Integer) param.args[3] : 1;
-                                if (animType != 0) tuneMenuDuration(mv, 140);
+                                if (animType != 0 && getConfig().globalEnabled) tuneMenuDuration(mv, 140);
                                 Object animObj = getFieldValue(mv, "mMenuContainerAnimator");
                                 concealMenuGlass(mv,animType!=0 && animObj instanceof Animator && ((Animator)animObj).isRunning()
                                         ? Math.max(0,((Animator)animObj).getTotalDuration()) : 0);
@@ -2031,7 +2099,7 @@ public final class SystemUiPipHook {
                                 if (param.thisObject instanceof ViewGroup) {
                                     ViewGroup mv = (ViewGroup) param.thisObject;
                                     mv.setTag(TAG_MENU_INTENDED_ACTIVE, Boolean.FALSE);
-                                    tuneMenuDuration(mv, 140);
+                                    if (getConfig().globalEnabled) tuneMenuDuration(mv, 140);
                                     Object animator=getFieldValue(mv,"mMenuContainerAnimator");
                                     concealMenuGlass(mv, animator instanceof Animator && ((Animator)animator).isRunning()
                                             ? Math.max(0,((Animator)animator).getTotalDuration()) : 0);
@@ -2061,24 +2129,29 @@ public final class SystemUiPipHook {
         }
     }
 
-    private static void applyMenuScrimCornerRadius(Object menuViewObj, int radiusPx) {
-        if (menuViewObj == null) {
-            return;
+    // The PiP leash clips the active menu. Remember the actual drawable geometry
+    // before flattening it, including per-corner radii supplied by the host theme.
+    private static final class ScrimCorners {
+        final GradientDrawable drawable;
+        final float radius;
+        final float[] radii;
+
+        ScrimCorners(GradientDrawable drawable) {
+            this.drawable = (GradientDrawable)drawable.mutate();
+            radius = drawable.getCornerRadius();
+            radii = drawable.getCornerRadii();
+            this.drawable.setCornerRadius(0f);
         }
-        // Keep scrim drawable sharp (0px) so the parent PiP leash's hardware G2 smooth corner clips it cleanly
-        try {
-            Object bgObj = getFieldValue(menuViewObj, "mBackgroundDrawable");
-            if (bgObj instanceof GradientDrawable) {
-                ((GradientDrawable) ((GradientDrawable) bgObj).mutate()).setCornerRadius(0f);
-            }
-            Object containerObj = getFieldValue(menuViewObj, "mMenuContainer");
-            if (containerObj instanceof View) {
-                Drawable cd = ((View) containerObj).getBackground();
-                if (cd instanceof GradientDrawable) {
-                    ((GradientDrawable) cd.mutate()).setCornerRadius(0f);
-                }
-            }
-        } catch (Throwable ignored) {}
+
+        static ScrimCorners flatten(Object background) {
+            return background instanceof GradientDrawable ? new ScrimCorners((GradientDrawable)background) : null;
+        }
+
+        void restore() {
+            if (drawable.getCornerRadius() != 0 || drawable.getCornerRadii() != null) return;
+            if (radii != null) drawable.setCornerRadii(radii);
+            else drawable.setCornerRadius(radius);
+        }
     }
 
     static boolean menuLayoutMatches(View menu, int width, int height) {
@@ -2183,27 +2256,18 @@ public final class SystemUiPipHook {
                 snap = new OrigMenuSnapshot();
                 snap.viewRoot = viewRoot;
                 snap.origViewRootBg = (viewRoot != null) ? viewRoot.getBackground() : null;
-                Object bgObj = getFieldValue(menuViewObj, "mBackgroundDrawable");
-                if (bgObj instanceof Drawable) {
-                    snap.origMenuBgDrawable = (Drawable) bgObj;
-                } else {
-                    snap.origMenuBgDrawable = menuView.getBackground();
-                }
+                snap.origMenuBg = menuView.getBackground();
+                snap.expansion = MenuExpansion.resolve(menuView.getClass());
+                Object background = getFieldValue(menuViewObj, "mBackgroundDrawable");
+                snap.scrim = ScrimCorners.flatten(background);
                 if (menuContainer != null) {
                     snap.origMenuContainerBg = menuContainer.getBackground();
+                    if (snap.origMenuContainerBg != background)
+                        snap.containerScrim = ScrimCorners.flatten(snap.origMenuContainerBg);
                 }
                 if (dismissBtn != null) {
-                    snap.dismissLp = cloneLayoutParams(dismissBtn.getLayoutParams());
-                    snap.dismissPadL = dismissBtn.getPaddingLeft();
-                    snap.dismissPadT = dismissBtn.getPaddingTop();
-                    snap.dismissPadR = dismissBtn.getPaddingRight();
-                    snap.dismissPadB = dismissBtn.getPaddingBottom();
-                    snap.dismissBg = dismissBtn.getBackground();
-                    snap.dismissElevation = dismissBtn.getElevation();
-                    snap.dismissZ = dismissBtn.getTranslationZ();
-                    if (dismissBtn instanceof ImageView) {
-                        snap.dismissSrc = ((ImageView) dismissBtn).getDrawable();
-                    }
+                    snap.dismiss = new OriginalAction(dismissBtn);
+                    if (dismissBtn instanceof ImageView) snap.dismissSrc = ((ImageView)dismissBtn).getDrawable();
                 }
                 if (settingsBtn != null) {
                     snap.settingsVis = settingsBtn.getVisibility();
@@ -2243,10 +2307,8 @@ public final class SystemUiPipHook {
                 menuView.setTag(TAG_LAST_MENU_STYLE_SIG, null);
                 menuView.setTag(TAG_LAST_METRICS, null);
                 View vr = (viewRoot != null) ? viewRoot : snap.viewRoot;
-                if (vr != null) {
-                    vr.setBackground(snap.origViewRootBg != null ? snap.origViewRootBg : snap.origMenuBgDrawable);
-                }
-                menuView.setBackground(null);
+                if (vr != null) vr.setBackground(snap.origViewRootBg);
+                menuView.setBackground(snap.origMenuBg);
                 if (menuContainer != null) {
                     menuContainer.setBackground(snap.origMenuContainerBg);
                 }
@@ -2262,18 +2324,9 @@ public final class SystemUiPipHook {
                             button.setVisibility(i < ((List<?>)actions).size() ? View.VISIBLE : View.GONE);
                     }
                 }
-                if (dismissBtn != null) {
-                    if (snap.dismissLp != null) {
-                        dismissBtn.setLayoutParams(cloneLayoutParams(snap.dismissLp));
-                    }
-                    dismissBtn.setPadding(snap.dismissPadL, snap.dismissPadT, snap.dismissPadR, snap.dismissPadB);
-                    clearPressMotion(dismissBtn);
-                    dismissBtn.setElevation(snap.dismissElevation);
-                    dismissBtn.setTranslationZ(snap.dismissZ);
-                    dismissBtn.setBackground(snap.dismissBg);
-                    if (dismissBtn instanceof ImageView && snap.dismissSrc != null) {
-                        ((ImageView) dismissBtn).setImageDrawable(snap.dismissSrc);
-                    }
+                if (dismissBtn != null && snap.dismiss != null) {
+                    snap.dismiss.restore(dismissBtn);
+                    if (dismissBtn instanceof ImageView) ((ImageView)dismissBtn).setImageDrawable(snap.dismissSrc);
                 }
                 if (settingsBtn != null) {
                     settingsBtn.setVisibility(snap.settingsVis);
@@ -2297,6 +2350,11 @@ public final class SystemUiPipHook {
                 if (!cfg.globalEnabled) {
                     if (scrub != null && scrub.menu == menuView) scrub.finish(false);
                     restoreBindings(menuView);
+                    if (snap.scrim != null) snap.scrim.restore();
+                    if (snap.containerScrim != null) snap.containerScrim.restore();
+                    if (iosExpandBtn != null) menuContainer.removeView(iosExpandBtn);
+                    if (iosTrack != null) menuContainer.removeView(iosTrack);
+                    menuView.setTag(TAG_EXPANDING, null);
                     Object listeners = menuView.getTag(TAG_MENU_RESIZE_BOUND);
                     if (listeners instanceof Object[]) {
                         Object[] pair = (Object[])listeners;
@@ -2351,6 +2409,7 @@ public final class SystemUiPipHook {
             boolean menuActive = isMenuActiveOrShowing(menuView);
             String owner = activePipPkg;
             boolean liveGlass = cfg.menuOpticsEnabled();
+            boolean canExpand = snap.expansion != null && getFieldValue(ctrl, "mPipMenuView") == menuView;
             boolean appProvidesFrame = PIP2.equals(activeShell) && PipConstants.BILI_PACKAGE.equals(owner);
             int styleSig = (((((winW * 31) + winH) * 31 + actionCount) * 31 + cfg.iosRenderMode) * 31
                     + cfg.cornerRadiusDp) * 31 + (appProvidesFrame ? 1 : 0);
@@ -2368,7 +2427,7 @@ public final class SystemUiPipHook {
                     && cachedMetricsObj instanceof IosPipLayoutMetrics
                     && (!liveGlass || !menuActive || owner == null
                         || PipGlassMenu.matches(menuView, owner))
-                    && iosExpandBtn != null && iosExpandBtn.getVisibility() == View.VISIBLE
+                    && canExpand && iosExpandBtn != null && iosExpandBtn.getVisibility() == View.VISIBLE
                     && iosTrack != null) {
                 if (settingsBtn != null && settingsBtn.getVisibility() != View.GONE) {
                     settingsBtn.setVisibility(View.GONE);
@@ -2399,8 +2458,12 @@ public final class SystemUiPipHook {
             if (settingsBtn != null) {
                 settingsBtn.setVisibility(View.GONE);
             }
-            if (snap.stockExpandContainer != null) {
+            if (canExpand && snap.stockExpandContainer != null) {
                 snap.stockExpandContainer.setVisibility(View.GONE);
+            } else if (!canExpand && iosExpandBtn != null) {
+                iosExpandBtn.setVisibility(View.GONE);
+                if (snap.stockExpandContainer != null)
+                    snap.stockExpandContainer.setVisibility(snap.stockExpandVis);
             }
 
             if (dismissBtn != null) {
@@ -2436,7 +2499,7 @@ public final class SystemUiPipHook {
                 attachSpringTouch(dismissBtn, m.pressScale, m.overshootTension, m.releaseUpMs);
             }
 
-            if (menuContainer != null) {
+            if (canExpand && menuContainer != null) {
                 ImageButton expandBtn = (iosExpandBtn instanceof ImageButton)
                         ? (ImageButton) iosExpandBtn : null;
                 if (expandBtn == null) {
@@ -2444,23 +2507,7 @@ public final class SystemUiPipHook {
                     expandBtn.setTag(TAG_IOS_EXPAND_BTN, Boolean.TRUE);
                     expandBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     expandBtn.setContentDescription("Restore Fullscreen");
-                    expandBtn.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            ViewGroup menu = (ViewGroup) menuViewObj;
-                            Object controller = getFieldValue(menu, "mController");
-                            if (controller == null || Boolean.TRUE.equals(menu.getTag(TAG_EXPANDING))) return;
-                            menu.setTag(TAG_EXPANDING, Boolean.TRUE);
-                            // Shell owns both operations. Start expansion in the same click dispatch
-                            // so the outgoing menu can fade during the window transition.
-                            try {
-                                XposedHelpers.callMethod(menu, "hideMenu", null, false, true,
-                                        ValueAnimator.areAnimatorsEnabled() ? 1 : 0);
-                            } finally {
-                                callMethodZero(controller, "onPipExpand");
-                            }
-                        }
-                    });
+                    expandBtn.setOnClickListener(button -> MenuExpansion.click(menuView, button));
                     menuContainer.addView(expandBtn);
                 }
                 FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(m.cornerBtnSizePx, m.cornerBtnSizePx);
@@ -2659,8 +2706,7 @@ public final class SystemUiPipHook {
 
     private static boolean lightAppearance(Context ctx) {
         int mode = ctx.getResources().getConfiguration().uiMode;
-        int choice = prefs == null ? PipConstants.APPEARANCE_SYSTEM : prefs.getInt(PipConstants.KEY_MENU_APPEARANCE,
-                prefs.getInt(PipConstants.KEY_APPEARANCE, PipConstants.APPEARANCE_SYSTEM));
+        int choice = HookPreferences.menuAppearance();
         return PipConstants.nightMask(choice, mode)
                 == android.content.res.Configuration.UI_MODE_NIGHT_NO;
     }
@@ -3008,8 +3054,7 @@ public final class SystemUiPipHook {
     }
 
     private static long bindPlayback(MediaController controller, PlaybackState state, MediaMetadata metadata) {
-        long queueId = state == null ? -1L : state.getActiveQueueItemId();
-        return PLAYBACK.bind(controller.getSessionToken(), PipWindow.itemKey(queueId, metadata));
+        return PLAYBACK.bind(controller.getSessionToken(), PipWindow.itemKey(state, metadata));
     }
 
     private static void ensureMenuReceiver(Context appCtx) {
@@ -3123,7 +3168,7 @@ public final class SystemUiPipHook {
     }
 
     private static boolean moduleTransport(Object actions) {
-        if (!(actions instanceof List)) return false;
+        if (!(actions instanceof List) || ((List<?>) actions).isEmpty()) return false;
         Object first = ((List<?>) actions).get(0);
         return first instanceof RemoteAction && moduleIcon((RemoteAction) first);
     }
@@ -3250,9 +3295,8 @@ public final class SystemUiPipHook {
         boolean pause = (buttons & PipMediaActions.PAUSE) != 0;
         boolean toggle = pause || (buttons & PipMediaActions.PLAY) != 0;
         Context ctx = resolveContext(controller);
-        if (ctx == null) return null;
         // YouTube's background/next actions are useful when a full transport is unavailable.
-        if (youtube && (!seek || !toggle || !PipWindow.unique(ctx, owner, mc))) return null;
+        if ((youtube && (!seek || !toggle)) || !PipWindow.unique(ctx, owner, mc)) return null;
 
         int stepSec = cfg.seekStepSec;
         Icon back = seek ? loadModuleIosIcon(ctx, iosSkipIconName(false, stepSec)) : null;

@@ -49,6 +49,7 @@ final class PipGlassSession implements TextureView.SurfaceTextureListener {
         String transfer = AppPipHook.surfaceTransfer(original);
         if (staticReason != null) info.putString("reason", staticReason);
         if (transfer != null) info.putString("format", transfer);
+        info.putBoolean("allow_task_video", !opticsClosed && PipOptics.useDecoder(transfer, selectedQuality));
         frameSourceReply.send(staticReason != null ? PipOptics.STATIC
                 : usesTaskFrame ? PipOptics.TASK : PipOptics.PLAYER, info);
     }
@@ -63,10 +64,8 @@ final class PipGlassSession implements TextureView.SurfaceTextureListener {
     private float[] menuRoundness;
     private int menuWidth, menuHeight;
     private long revealStart;
-    private final long sessionStart = SystemClock.elapsedRealtimeNanos();
     private int renderWidth,renderHeight;
-    private long lastMenuEvent;
-    private boolean registered, shown;
+    private boolean shown;
     private int frames;
     private int selectedQuality = -1;
     private ViewTreeObserver sourceObserver;
@@ -105,54 +104,70 @@ final class PipGlassSession implements TextureView.SurfaceTextureListener {
         texture.setLayoutParams(new FrameLayout.LayoutParams(renderWidth, renderHeight));
     }
 
-    private final BroadcastReceiver menu = new BroadcastReceiver() {
+    // The receiver and event order belong to a PiP entry, not its replaceable
+    // renderer. Keep the receiver registered across a local surface restart.
+    private MenuEvents menu;
+    private static final class MenuEvents extends BroadcastReceiver {
+        private final long sessionStart = SystemClock.elapsedRealtimeNanos();
+        private long lastMenuEvent;
+
         @Override public void onReceive(Context ctx, Intent event) {
+            PipGlassSession session = active;
             long sequence = event.getLongExtra("sequence", 0);
-            if (active != PipGlassSession.this || !PipLensGeometry.accepts(sessionStart, lastMenuEvent, sequence)) return;
+            if (session == null || session.menu != this
+                    || !PipLensGeometry.accepts(sessionStart, lastMenuEvent, sequence)) return;
             lastMenuEvent = sequence;
-            ui.removeCallbacks(idle);
-            long start = event.getLongExtra("start_ms", SystemClock.uptimeMillis());
-            if (event.hasExtra("exit_fade_ms")) {
-                long duration = event.getLongExtra("exit_fade_ms", 0);
-                menuBounds = null;
-                idleAfterFrame = false;
-                frameSourceReply = null;
-                fadeDim(false, start, duration);
-                if (renderer != null) renderer.conceal(start, duration);
-                if (!usesTaskFrame && staticReason == null && source != null)
-                    ui.postDelayed(idle, duration + PipOptics.IDLE_MS);
-                return;
-            }
-            int[] bounds = event.getIntArrayExtra("bounds");
-            int width = event.getIntExtra("width", 0), height = event.getIntExtra("height", 0);
-            if (bounds == null || bounds.length > 24 || bounds.length % 4 != 0 || width <= 0 || height <= 0) return;
-            idleAfterFrame = false;
-            boolean newMenu = revealStart != start;
-            frameSourceReply = event.getParcelableExtra("frame_source_reply");
-            boolean entering = menuBounds == null;
-            menuBounds = bounds;
-            menuRoundness = event.getFloatArrayExtra("roundness");
-            glassProfile = PipGlassProfile.fromValues(event.getIntArrayExtra("glass_profile"), glassProfile);
-            menuWidth = width;
-            menuHeight = height;
-            revealStart = start;
-            if (returning) return; // finishReturn will reopen if still requested.
-            if (entering && source != null && ijk != null && (staticReason != null
-                    || selectedQuality != representation(ijk) || !glassProfile.samplesVideo()
-                    || protection() != null || (usesTaskFrame && !opticsClosed
-                    && output != null && plainSdr(selectedQuality) && playing()))) {
-                restart();
-                return;
-            }
-            if (source == null) {
-                if (bounds.length > 0) open();
-                return;
-            }
-            if (entering || newMenu) reportFrameSource();
-            if (entering) fadeDim(true, start, PipOptics.REVEAL_MS);
-            applyMenu();
+            session.onMenu(event);
         }
-    };
+    }
+
+    private void onMenu(Intent event) {
+        ui.removeCallbacks(idle);
+        long start = event.getLongExtra("start_ms", SystemClock.uptimeMillis());
+        if (event.hasExtra("exit_fade_ms")) {
+            long duration = event.getLongExtra("exit_fade_ms", 0);
+            menuBounds = null;
+            idleAfterFrame = false;
+            frameSourceReply = null;
+            fadeDim(false, start, duration);
+            if (renderer != null) renderer.conceal(start, duration);
+            if (!usesTaskFrame && staticReason == null && source != null)
+                ui.postDelayed(idle, duration + PipOptics.IDLE_MS);
+            return;
+        }
+        int[] bounds = event.getIntArrayExtra("bounds");
+        int width = event.getIntExtra("width", 0), height = event.getIntExtra("height", 0);
+        if (bounds == null || bounds.length > 24 || bounds.length % 4 != 0 || width <= 0 || height <= 0) return;
+        idleAfterFrame = false;
+        boolean newMenu = revealStart != start;
+        frameSourceReply = event.getParcelableExtra("frame_source_reply");
+        boolean entering = menuBounds == null;
+        menuBounds = bounds;
+        menuRoundness = event.getFloatArrayExtra("roundness");
+        boolean sampled = glassProfile.samplesVideo();
+        glassProfile = PipGlassProfile.fromValues(event.getIntArrayExtra("glass_profile"), glassProfile);
+        menuWidth = width;
+        menuHeight = height;
+        revealStart = start;
+        if (returning) return; // finishReturn will reopen if still requested.
+        if (source != null && ijk != null && (sampled != glassProfile.samplesVideo()
+                || (entering && needsNewOutput()))) {
+            restart();
+            return;
+        }
+        if (source == null) {
+            if (bounds.length > 0) open();
+            return;
+        }
+        if (entering || newMenu) reportFrameSource();
+        if (entering) fadeDim(true, start, PipOptics.REVEAL_MS);
+        applyMenu();
+    }
+
+    private boolean needsNewOutput() {
+        return staticReason != null || selectedQuality != representation(ijk) || protection() != null
+                || (usesTaskFrame && !opticsClosed && output != null && plainSdr(selectedQuality) && playing());
+    }
 
     private void applyMenu() {
         if (menuBounds == null || source == null || usesTaskFrame || !shown || renderer == null) return;
@@ -214,7 +229,7 @@ final class PipGlassSession implements TextureView.SurfaceTextureListener {
     }
 
     private boolean plainSdr(int quality) {
-        return PipOptics.useDecoder(AppPipHook.surfaceTransfer(original), quality);
+        return Build.VERSION.SDK_INT >= 33 && PipOptics.useDecoder(AppPipHook.surfaceTransfer(original), quality);
     }
 
     private PipGlassSession(Activity act, PipConfig config, Supplier<Object> player, Supplier<Surface> current) {
@@ -236,11 +251,11 @@ final class PipGlassSession implements TextureView.SurfaceTextureListener {
 
     static void enter(Activity act, PipConfig config, Supplier<Object> player, Supplier<Surface> current) {
         exit();
-        active = new PipGlassSession(act, config, player, current);
-        PipGlassSession session = active;
+        PipGlassSession session = new PipGlassSession(act, config, player, current);
+        session.menu = new MenuEvents();
         act.registerReceiver(session.menu, new IntentFilter(ACTION), "android.permission.DUMP", session.ui,
                 Context.RECEIVER_EXPORTED);
-        session.registered = true;
+        active = session;
         // Keep the decoder on its current surface until there is a menu to render.
     }
 
@@ -259,15 +274,19 @@ final class PipGlassSession implements TextureView.SurfaceTextureListener {
     }
 
     private void restart() {
-        enter(act, config, player, current);
-        active.frameSourceReply = frameSourceReply;
-        active.menuBounds = menuBounds;
-        active.menuRoundness = menuRoundness;
-        active.glassProfile = glassProfile;
-        active.menuWidth = menuWidth;
-        active.menuHeight = menuHeight;
-        active.revealStart = revealStart;
-        if (menuBounds != null && menuBounds.length > 0) active.open();
+        active = null;
+        releaseLayers();
+        PipGlassSession next = new PipGlassSession(act, config, player, current);
+        next.menu = menu;
+        next.frameSourceReply = frameSourceReply;
+        next.menuBounds = menuBounds;
+        next.menuRoundness = menuRoundness;
+        next.glassProfile = glassProfile;
+        next.menuWidth = menuWidth;
+        next.menuHeight = menuHeight;
+        next.revealStart = revealStart;
+        active = next;
+        if (menuBounds != null && menuBounds.length > 0) next.open();
     }
 
     private void open() {
@@ -613,18 +632,22 @@ final class PipGlassSession implements TextureView.SurfaceTextureListener {
         PipGlassSession s = active;
         if (s == null) return;
         active = null;
-        if (s.dimAnimation != null) s.dimAnimation.cancel();
-        if (s.dimLayer != null) {
+        try { if (s.menu != null) s.act.unregisterReceiver(s.menu); }
+        finally { s.releaseLayers(); }
+    }
+
+    private void releaseLayers() {
+        if (dimAnimation != null) dimAnimation.cancel();
+        if (dimLayer != null) {
             try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-                tx.reparent(s.dimLayer, null).apply();
+                tx.reparent(dimLayer, null).apply();
             } catch (RuntimeException detached) { Log.d(TAG,"Dim layer already detached", detached); }
-            finally { s.dimLayer.release(); }
+            finally { dimLayer.release(); }
         }
-        if (s.sourceObserver != null && s.sourceObserver.isAlive()) {
-            s.sourceObserver.removeOnPreDrawListener(s.sourceLayout);
+        if (sourceObserver != null && sourceObserver.isAlive()) {
+            sourceObserver.removeOnPreDrawListener(sourceLayout);
         }
-        try { if (s.registered) s.act.unregisterReceiver(s.menu); }
-        finally { s.stopOptics(); }
-        Log.i(TAG,"closed frames=" + s.frames);
+        stopOptics();
+        Log.i(TAG,"closed frames=" + frames);
     }
 }

@@ -29,12 +29,14 @@ final class PipBridgeSession<T> {
     static final class Pause {
         private final WeakReference<Object> page, player, session;
         private final long generation;
+        final String item;
 
-        Pause(Object page, Object player, Object session, long generation) {
+        Pause(Object page, Object player, Object session, long generation, String item) {
             this.page = new WeakReference<>(page);
             this.player = new WeakReference<>(player);
             this.session = new WeakReference<>(session);
             this.generation = generation;
+            this.item = item;
         }
 
         boolean page(Object activity) { return activity != null && page.get() == activity; }

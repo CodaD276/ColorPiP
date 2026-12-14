@@ -8,8 +8,6 @@ import android.os.Looper;
 
 import com.local.colorpip.core.PipConfig;
 
-import java.util.Objects;
-
 import static com.local.colorpip.xposed.SystemUiPipHook.*;
 
 /** A callback belongs to one task and one media token. Late callbacks cannot
@@ -19,7 +17,7 @@ final class PipCompletion {
     private final MediaController media;
     private final Handler handler = new Handler(Looper.myLooper());
     private final Object touch, menu, transition, token;
-    private MediaMetadata lastPlaying;
+    private Object lastPlaying;
     private boolean nextExpected;
 
     private PipCompletion(MediaController media, Object touch, Object menu, Object state, Object token) {
@@ -49,17 +47,17 @@ final class PipCompletion {
 
     private void observe(PlaybackState state) {
         if (state == null || state.getState() != PlaybackState.STATE_PLAYING) return;
-        lastPlaying = media.getMetadata();
+        MediaMetadata metadata = media.getMetadata();
+        lastPlaying = metadata == null ? null : PipWindow.itemKey(state, metadata);
         nextExpected = (state.getActions() & PlaybackState.ACTION_SKIP_TO_NEXT) != 0
                 || !atQueueEnd(media, state);
     }
 
-    private boolean sameItem(MediaMetadata now) {
-        if (lastPlaying == null || now == null) return false;
-        return Objects.equals(lastPlaying.getDescription().getMediaId(), now.getDescription().getMediaId())
-                && Objects.equals(lastPlaying.getDescription().getMediaUri(), now.getDescription().getMediaUri())
-                && android.text.TextUtils.equals(lastPlaying.getDescription().getTitle(), now.getDescription().getTitle())
-                && lastPlaying.getLong(MediaMetadata.METADATA_KEY_DURATION) == now.getLong(MediaMetadata.METADATA_KEY_DURATION);
+    private boolean completed(PlaybackState state) {
+        if (lastPlaying == null || nextExpected || state == null || state.getState() != PlaybackState.STATE_STOPPED)
+            return false;
+        MediaMetadata now = media.getMetadata();
+        return now != null && lastPlaying.equals(PipWindow.itemKey(state, now)) && terminalStop(media, state, now);
     }
 
     private final MediaController.Callback listener = new MediaController.Callback() {
@@ -70,9 +68,7 @@ final class PipCompletion {
             if (bound != PipCompletion.this) return;
             handler.removeCallbacks(close);
             observe(state);
-            MediaMetadata item = media.getMetadata();
-            if (!nextExpected && sameItem(item) && terminalStop(media, state, item))
-                handler.postDelayed(close, 2500);
+            if (completed(state)) handler.postDelayed(close, 2500);
         }
     };
 
@@ -83,9 +79,8 @@ final class PipCompletion {
         PipConfig cfg = getConfig();
         if (!cfg.globalEnabled || !cfg.closeOnCompletion || PipClose.isClosing(touch)) return;
         MediaController current = currentPipMedia(menu);
-        MediaMetadata now = media.getMetadata();
         if (current == null || !current.getSessionToken().equals(media.getSessionToken())
-                || !sameItem(now) || !terminalStop(media, media.getPlaybackState(), now)
+                || !completed(media.getPlaybackState())
                 || !PipWindow.unique(resolveContext(menu), media.getPackageName(), current)) return;
         callMethodZero(callMethodZero(touch, "getMotionHelper"), "dismissPip");
     }

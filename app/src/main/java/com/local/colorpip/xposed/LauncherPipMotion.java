@@ -17,13 +17,14 @@ import com.local.colorpip.core.PipConstants;
 import com.local.colorpip.core.ProcessProbe;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.XSharedPreferences;
 
-/** ColorOS Launcher 17.5.4 and 17.6.4. Shell owns the final handoff; Launcher owns the release. */
+/** Verified ColorOS Launcher entry signatures. Shell owns the final handoff; Launcher owns the release. */
 final class LauncherPipMotion {
+    private volatile boolean enabled;
     private Object animator;
     private long start;
     private float speed, limit;
@@ -74,17 +75,27 @@ final class LauncherPipMotion {
             owner = callback.getDeclaredField("c");
             submit = callback.getDeclaredMethod("a", RectF.class, float.class);
             Class<?> type = create.getReturnType();
-            if (type == Object.class || type != owner.getType() || submit.getReturnType() != void.class)
+            if (type == Object.class || type != owner.getType() || submit.getReturnType() != void.class
+                    || Modifier.isStatic(create.getModifiers()) || Modifier.isStatic(owner.getModifiers())
+                    || Modifier.isStatic(submit.getModifiers()))
                 throw new NoSuchMethodException("Inconsistent Launcher PiP types");
             draw = type.getDeclaredMethod("l", SurfaceControl.Transaction.class, RectF.class, float.class);
+            if (Modifier.isStatic(draw.getModifiers()) || draw.getReturnType().isPrimitive())
+                throw new NoSuchMethodException("Unexpected launcher draw signature");
         }
 
         static Entry resolve(ClassLoader loader) throws ReflectiveOperationException {
-            try {
-                return new Entry(loader, "kpa", "hpa");  // 17.6.4
-            } catch (ReflectiveOperationException | LinkageError mismatch) {
-                return new Entry(loader, "zla", "wla");  // 17.5.4
+            // Different APKs can share a display version but use different obfuscation.
+            for (String[] pair : new String[][] {
+                    {"kpa", "hpa"}, // 17.6.4
+                    {"dna", "ana"}, // 17.6.3 in PMX110 17.0.2.301
+                    {"zla", "wla"}, // 17.5.4
+                    {"tla", "qla"}  // 17.5.4 in PMX110 17.0.1.202
+            }) {
+                try { return new Entry(loader, pair[0], pair[1]); }
+                catch (ReflectiveOperationException | LinkageError mismatch) { /* check the next pair */ }
             }
+            throw new NoSuchMethodException("No compatible launcher PiP animator");
         }
     }
 
@@ -104,7 +115,6 @@ final class LauncherPipMotion {
         Method finished = spring.getDeclaredMethod("h");
         Method rotated = renderer.getType().getDeclaredMethod("d",SurfaceControl.Transaction.class,
                 SurfaceControl.class, Rect.class, Rect.class, Rect.class, float.class, float.class, float.class);
-        XSharedPreferences prefs = new XSharedPreferences(PipConstants.MODULE_PACKAGE,PipConstants.PREFS_NAME);
         Class<?> builder = entry.create.getDeclaringClass();
         Field builderContext = builder.getDeclaredField("a"), component = builder.getDeclaredField("c");
         builderContext.setAccessible(true);
@@ -115,7 +125,10 @@ final class LauncherPipMotion {
         atRest.setAccessible(true);
         Field running = spring.getDeclaredField("o");
         running.setAccessible(true);
-        if (display.getType() != Matrix.class || rotation.getType() != int.class
+        if (rotated.getReturnType() != entry.draw.getReturnType()
+                || !"android.window.PictureInPictureSurfaceTransaction".equals(rotated.getReturnType().getName())
+                || release.getReturnType() != void.class || finished.getReturnType() != void.class
+                || display.getType() != Matrix.class || rotation.getType() != int.class
                 || source.getType() != Rect.class || task.getType() != Rect.class
                 || leash.getType() != SurfaceControl.class || homeRect.getType() != RectF.class
                 || builderContext.getType() != Context.class
@@ -128,10 +141,10 @@ final class LauncherPipMotion {
         // attempting all hooks, but only report a complete pipeline as ready.
         boolean installed = XposedBridge.hookMethod(entry.create, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
+                if (!enabled) return;
                 ActivityInfo info = (ActivityInfo)component.get(p.thisObject);
                 if (info == null || !PipConstants.isBiliFamilyPackage(info.packageName)) return;
-                prefs.reload();
-                PipConfig cfg = PipConfig.resolve(prefs, info.packageName);
+                PipConfig cfg = HookPreferences.read(info.packageName);
                 if (!cfg.globalEnabled || !cfg.fallbackNativePip) return;
                 Context ctx = (Context)builderContext.get(p.thisObject);
                 ctx.sendBroadcast(new android.content.Intent(PipConstants.ACTION_PIP_ENTRY_COMMITTED)
@@ -142,15 +155,14 @@ final class LauncherPipMotion {
         installed &= updates.install();
         installed &= XposedBridge.hookMethod(release,new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
-                if (!pip.isInstance(p.thisObject)) return;
+                if (!enabled || !pip.isInstance(p.thisObject)) return;
                 updates.discard();
                 animator = null;
                 croppedSurface = null;
                 Context ctx = (Context)p.args[0];
-                prefs.reload();
                 ActivityInfo info = (ActivityInfo)activity.get(p.thisObject);
                 if (info == null) return;
-                PipConfig cfg = PipConfig.resolve(prefs,info.packageName);
+                PipConfig cfg = HookPreferences.read(info.packageName);
                 if (!cfg.globalEnabled
                         || !ValueAnimator.areAnimatorsEnabled()) return;
                 PointF v = (PointF)p.args[1];
@@ -248,6 +260,8 @@ final class LauncherPipMotion {
         }) != null;
         XposedBridge.log("[ColorPiP] Launcher PiP motion " + (installed ? "ready " : "incomplete ")
                 + PipConstants.MODULE_VERSION_NAME + " (" + pip.getName() + ")");
+        // A partial installation must never take ownership of a surface or a gesture.
+        enabled = installed;
         return installed;
     }
 

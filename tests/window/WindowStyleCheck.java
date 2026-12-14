@@ -89,6 +89,9 @@ public class WindowStyleCheck {
     }
 
     static class Menu extends FrameLayout {
+        final Menu mController = this, mPipMenuView = this;
+        void hideMenu(Runnable callback, boolean dismiss, boolean resize, int animation) {}
+        void onPipExpand() {}
         final FrameLayout mViewRoot, mMenuContainer;
         final LinearLayout mActionsGroup;
         final ImageButton mDismissButton;

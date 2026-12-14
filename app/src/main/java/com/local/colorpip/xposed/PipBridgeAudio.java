@@ -14,6 +14,9 @@ final class PipBridgeAudio {
     private PipBridgeAudio() {}
     private static final WeakHashMap<Object, WeakReference<Guard>> listeners = new WeakHashMap<>();
     private static final WeakHashMap<Guard, Boolean> granted = new WeakHashMap<>();
+    private static final ThreadLocal<Boolean> forwardingLoss = new ThreadLocal<>();
+
+    static boolean forwardingLoss() { return Boolean.TRUE.equals(forwardingLoss.get()); }
 
     private static synchronized Guard find(Object key) {
         if (key instanceof Guard) return (Guard) key;
@@ -86,7 +89,17 @@ final class PipBridgeAudio {
             if (change == AudioManager.AUDIOFOCUS_LOSS) {
                 synchronized (PipBridgeAudio.class) { granted.remove(this); }
             }
-            delegate.onAudioFocusChange(change);
+            // A loss we chose to deliver must also pass through the player's lower-level pause hook.
+            if (change >= 0 || forwardingLoss()) {
+                delegate.onAudioFocusChange(change);
+                return;
+            }
+            forwardingLoss.set(Boolean.TRUE);
+            try {
+                delegate.onAudioFocusChange(change);
+            } finally {
+                forwardingLoss.remove();
+            }
         }
     }
 }

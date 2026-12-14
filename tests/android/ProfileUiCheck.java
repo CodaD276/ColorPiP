@@ -141,7 +141,7 @@ public final class ProfileUiCheck {
         b.putBoolean("prefs_readable", true);
         b.putBoolean("shell_supported", false);
         assertEquals(SystemUiStatus.UNSUPPORTED, SystemUiStatus.from(true, b));
-        b.putBoolean("shell_supported", true);
+        b.putBoolean("shell_supported", true); b.putString("shell_runtime", "PiP2");
         assertEquals(SystemUiStatus.READY, SystemUiStatus.from(true, b));
         assertEquals(SystemUiStatus.OFFLINE, SystemUiStatus.from(false, b));
         b.remove("version_name");

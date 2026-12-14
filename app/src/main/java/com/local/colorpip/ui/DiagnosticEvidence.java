@@ -26,12 +26,17 @@ final class DiagnosticEvidence {
     private final HashMap<String, String> history = new HashMap<>();
 
     final String framework, launcher, players, playerDetails;
+    final String frameworkCapabilities;
+    final boolean frameworkUnavailable, aspectFallback;
     final boolean frameworkReady, frameworkChanged, launcherChanged, playersChanged, readinessUnknown;
 
     DiagnosticEvidence(Context context, DiagReport report) {
         Reply server = report.processes.get(FRAMEWORK);
         Reply home = report.processes.get(LAUNCHER);
-        frameworkReady = report.sysServerLiveProbe || (replied(server) && server.ready);
+        frameworkUnavailable = replied(server) && !server.ready;
+        aspectFallback = replied(server) && Boolean.FALSE.equals(server.aspectAttached);
+        frameworkReady = replied(server) ? server.ready : report.sysServerLiveProbe;
+        frameworkCapabilities = frameworkCapabilities(context, server);
         frameworkChanged = changed(server);
         launcherChanged = changed(home);
         readinessUnknown = report.processes.values().stream().anyMatch(reply -> replied(reply) && !reply.ready);
@@ -58,6 +63,17 @@ final class DiagnosticEvidence {
                 ? R.string.no_target_installed : report.appLookupError) : list.toString();
         players = total <= 1 ? playerDetails : context.getString(R.string.diag_player_count, replies, total)
                 + (different ? " · " + context.getString(R.string.diag_other_version) : "");
+    }
+
+    private static String frameworkCapabilities(Context context, Reply server) {
+        if (!replied(server)) return "";
+        StringBuilder text = new StringBuilder();
+        if (server.configReadable != null)
+            text.append(context.getString(server.configReadable ? R.string.cp_read_ok : R.string.cp_read_fail)).append('\n');
+        if (server.aspectAttached != null)
+            text.append(context.getString(!server.aspectAttached ? R.string.cp_aspect_fallback
+                    : Boolean.TRUE.equals(server.aspectUsed) ? R.string.cp_aspect_used : R.string.cp_aspect_ready)).append('\n');
+        return text.toString();
     }
 
     private static boolean replied(Reply reply) {
@@ -87,7 +103,8 @@ final class DiagnosticEvidence {
         StringBuilder text = new StringBuilder(context.getString(R.string.diag_loaded))
                 .append(" v").append(reply.versionName).append(" (").append(reply.versionCode).append(')');
         if (changed(reply)) text.append(" · ").append(context.getString(R.string.diag_other_version));
-        if (!reply.ready) text.append(" · ").append(context.getString(R.string.diag_ready_unknown));
+        if (!reply.ready) text.append(" · ").append(context.getString(
+                Boolean.FALSE.equals(reply.configReadable) ? R.string.not_readable : R.string.cp_not_ready));
         return text.toString();
     }
 }

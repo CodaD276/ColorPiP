@@ -95,6 +95,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         String sysUiVersionName = "";
         boolean sysUiPrefsReadable;
         boolean sysUiShellSupported;
+        Boolean expandSupported, menuUsed;
         String sysUiShellRuntime = "";
         boolean sysUiG2Ready;
         String lspFilteredLogs = "";
@@ -113,10 +114,12 @@ public class DiagnosticsActivity extends AppearanceActivity {
             String version = sysUiAlive && sysUiVersionName.matches("[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}(-rc\\.[0-9]{1,3})?")
                     ? sysUiVersionName : "?";
             String code = sysUiAlive && sysUiVersionCode > 0 ? Integer.toString(sysUiVersionCode) : "?";
+            ProcessProbe.Reply server = processes.get(DiagnosticEvidence.FRAMEWORK);
+            boolean failed = server != null && server.state == ProcessProbe.State.REPLIED && !server.ready;
             return "ColorPiP " + PipConstants.MODULE_VERSION_NAME + " (" + PipConstants.MODULE_VERSION_CODE + ")"
                     + "\nAndroid API " + Build.VERSION.SDK_INT
                     + "\nSystemUI " + version + " (" + code + ") · " + systemUi.name()
-                    + "\nFramework " + (sysServerLiveProbe ? "PROBE_OK" : sysServerLogActive ? "HISTORY" : "UNKNOWN")
+                    + "\nFramework " + (failed ? "NOT_READY" : sysServerLiveProbe ? "PROBE_OK" : sysServerLogActive ? "HISTORY" : "UNKNOWN")
                     + "\nControls " + controls.name();
         }
 
@@ -125,6 +128,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
             sysUiAlive = systemUi != SystemUiStatus.OFFLINE;
             controls = sysUiAlive ? ControlSource.parse(extras.getString(ControlSource.KEY)) : ControlSource.UNKNOWN;
             if (!sysUiAlive) {
+                expandSupported = menuUsed = null;
                 sysUiVersionName = sysUiShellRuntime = "";
                 sysUiVersionCode = 0;
                 optics = null;
@@ -136,6 +140,8 @@ public class DiagnosticsActivity extends AppearanceActivity {
             sysUiVersionName = extras.getString("version_name", "").trim();
             sysUiPrefsReadable = extras.getBoolean("prefs_readable", false);
             sysUiShellSupported = extras.getBoolean("shell_supported", extras.getBoolean("pip2_ready"));
+            expandSupported = extras.containsKey("expand_supported") ? extras.getBoolean("expand_supported") : null;
+            menuUsed = extras.containsKey("menu_used") ? extras.getBoolean("menu_used") : null;
             sysUiShellRuntime = extras.getString("shell_runtime", "");
             sysUiG2Ready = extras.getBoolean("g2_ready", false);
         }
@@ -844,6 +850,8 @@ public class DiagnosticsActivity extends AppearanceActivity {
         boolean l1Ok = r.selfHook && r.worldReadable;
         PipConfig cfg = prefsStore.getGlobalConfig();
         boolean l2Needed = cfg.globalEnabled && (cfg.unlockAspectRatio || hasAnyFallbackPip(r));
+        boolean partial = evidence.readinessUnknown || cfg.unlockAspectRatio && evidence.aspectFallback
+                || cfg.menuStyle == PipConstants.MENU_STYLE_IOS && Boolean.FALSE.equals(r.expandSupported);
         boolean l2Ok = evidence.frameworkReady;
         boolean l3Fresh = r.systemUi == SystemUiStatus.READY;
         boolean mismatch = r.systemUi == SystemUiStatus.VERSION_MISMATCH;
@@ -858,7 +866,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         boolean changed = evidence.frameworkChanged || evidence.launcherChanged || evidence.playersChanged;
 
         String issueCount = getString(R.string.issues_count_prefix) + issues + getString(R.string.issues_count_suffix);
-        boolean warn = cfg.globalEnabled && (issues > 0 || evidence.readinessUnknown);
+        boolean warn = cfg.globalEnabled && (issues > 0 || partial);
         summaryCard.setBackground(UiDrawables.roundRect(warn
                 ? (palette.dark ? 0xff473118 : 0xffffefd4) : palette.secondarySystemGroupedBackground,
                 palette.unit(5), 0, 0));
@@ -868,7 +876,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         if (!cfg.globalEnabled) summaryTitleView.setText(R.string.disabled);
         else if (!l3Fresh) summaryTitleView.setText(r.systemLabel());
         else if (changed) summaryTitleView.setText(R.string.diag_version_warning);
-        else if (evidence.readinessUnknown) summaryTitleView.setText(R.string.diag_partial);
+        else if (partial) summaryTitleView.setText(R.string.diag_partial);
         else if (issues == 0) summaryTitleView.setText(R.string.all_clear);
         else summaryTitleView.setText(issueCount);
 
@@ -943,6 +951,9 @@ public class DiagnosticsActivity extends AppearanceActivity {
         } else if (evidence.frameworkReady) {
             l2Status = getString(R.string.ready);
             l2Color = palette.systemGreen;
+        } else if (evidence.frameworkUnavailable) {
+            l2Status = getString(R.string.cp_not_ready);
+            l2Color = palette.systemOrange;
         } else if (r.sysServerLogActive) {
             l2Status = getString(R.string.historic);
             l2Color = palette.systemBlue;
@@ -953,7 +964,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
             l2Status = getString(R.string.optional_disabled);
             l2Color = palette.secondaryLabel;
         }
-        String l2Detail = evidence.framework + getString(R.string.framework_duty)
+        String l2Detail = evidence.framework + "\n" + evidence.frameworkCapabilities + getString(R.string.framework_duty)
                 + "\n" + getString(R.string.diag_scope);
         addTopologyNode(
                 "L2",

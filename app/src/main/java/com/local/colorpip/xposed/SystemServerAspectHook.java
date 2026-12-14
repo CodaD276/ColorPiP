@@ -10,13 +10,14 @@ import com.local.colorpip.core.ProcessProbe;
 import java.util.ArrayList;
 import android.content.pm.ActivityInfo;
 import android.os.IBinder;
+import android.os.Binder;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Rational;
 
 import com.local.colorpip.core.PipConfig;
 import com.local.colorpip.core.PipConstants;
 
-import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -25,7 +26,6 @@ import java.util.Set;
 import java.util.WeakHashMap;
 
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
@@ -48,13 +48,19 @@ public final class SystemServerAspectHook {
             | ActivityInfo.CONFIG_COLOR_MODE;
     private static final long RELOAD_INTERVAL_MS = 3000L;
 
-    private static volatile XSharedPreferences prefs;
     private static volatile long lastReloadMs;
-    private static volatile PipConfig globalConfig = PipConfig.defaults();
+    private static volatile PipConfig globalConfig = PipConfig.UNAVAILABLE;
     private static final Set<String> LOGGED_COMPONENTS =
             Collections.synchronizedSet(new HashSet<String>());
     private static final WeakHashMap<Object, Grant> GRANTS = new WeakHashMap<>();
-    private static final ThreadLocal<Boolean> ASPECT_REQUEST = new ThreadLocal<>();
+    private static final class AspectRequest {
+        final Object display;
+        final float ratio;
+        AspectRequest(Object display, float ratio) { this.display = display; this.ratio = ratio; }
+    }
+    private static final ThreadLocal<AspectRequest> ASPECT_REQUEST = new ThreadLocal<>();
+    private static volatile boolean aspectAttached;
+    private static volatile boolean aspectUsed;
 
     private static final class Grant {
         final ActivityInfo info;
@@ -84,11 +90,8 @@ public final class SystemServerAspectHook {
 
     public static void install(ClassLoader cl) {
         PipReturn.install(cl);
-        try {
-            prefs = new XSharedPreferences(PipConstants.MODULE_PACKAGE, PipConstants.PREFS_NAME);
-        } catch (Throwable ignored) {}
         reloadPrefs(true);
-        XposedBridge.log(TAG + "Installing system_server PiP hooks v" + PipConstants.MODULE_VERSION_NAME + " (prefsReadable=" + isPrefsReadable() + ")");
+        XposedBridge.log(TAG + "Installing system_server PiP hooks v" + PipConstants.MODULE_VERSION_NAME + " (prefsReadable=" + (globalConfig != PipConfig.UNAVAILABLE) + ")");
 
         Class<?> arCls = XposedHelpers.findClassIfExists("com.android.server.wm.ActivityRecord", cl);
         if (arCls != null) {
@@ -103,34 +106,12 @@ public final class SystemServerAspectHook {
         hookAspectRatioValidation(cl, entrypoints && forTokenLockedMethod != null);
     }
 
-    private static boolean isPrefsReadable() {
-        XSharedPreferences p = prefs;
-        if (p == null) {
-            return false;
-        }
-        try {
-            File f = p.getFile();
-            return f != null && f.canRead();
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
     private static PipConfig reloadPrefs(boolean force) {
         long now = SystemClock.uptimeMillis();
-        if (!force && (now - lastReloadMs) < RELOAD_INTERVAL_MS) {
-            return globalConfig;
+        if (force || now - lastReloadMs >= RELOAD_INTERVAL_MS) {
+            globalConfig = HookPreferences.read(null);
+            lastReloadMs = now;
         }
-        lastReloadMs = now;
-        try {
-            if (!isPrefsReadable()) {
-                prefs = new XSharedPreferences(PipConstants.MODULE_PACKAGE, PipConstants.PREFS_NAME);
-            }
-            if (isPrefsReadable()) {
-                prefs.reload();
-                globalConfig = PipConfig.resolve(prefs, null);
-            }
-        } catch (Throwable ignored) {}
         return globalConfig;
     }
 
@@ -187,20 +168,27 @@ public final class SystemServerAspectHook {
             }
             XC_MethodHook request = new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    AspectRequest previous = ASPECT_REQUEST.get();
+                    if (previous != null) {
+                        param.setObjectExtra("colorpip.previousAspect", previous);
+                        ASPECT_REQUEST.remove();
+                    }
                     boolean entering = "enterPictureInPictureMode".equals(param.method.getName());
                     if (!entering && isDiagProbeToken(param.args)) {
                         param.setResult(null);
                         return;
                     }
-                    ASPECT_REQUEST.set(syncFromTokenArg(param.args, entering));
+                    syncFromTokenArg(param.args, entering);
                 }
 
                 @Override protected void afterHookedMethod(MethodHookParam param) {
-                    ASPECT_REQUEST.remove();
+                    AspectRequest previous = (AspectRequest) param.getObjectExtra("colorpip.previousAspect");
+                    if (previous == null) ASPECT_REQUEST.remove();
+                    else ASPECT_REQUEST.set(previous);
                 }
             };
-            boolean enter = attached(XposedBridge.hookAllMethods(accCls, "enterPictureInPictureMode", request));
-            boolean params = attached(XposedBridge.hookAllMethods(accCls, "setPictureInPictureParams", request));
+            boolean enter = attachEntry(accCls, "enterPictureInPictureMode", boolean.class, request);
+            boolean params = attachEntry(accCls, "setPictureInPictureParams", void.class, request);
             if (enter && params) XposedBridge.log(TAG + "Hooked ActivityClientController PiP entrypoints");
             return enter && params;
         } catch (Throwable t) {
@@ -209,11 +197,13 @@ public final class SystemServerAspectHook {
         }
     }
 
-    private static boolean attached(Set<XC_MethodHook.Unhook> handles) {
-        // hookAllMethods can return a nonempty set containing a failed null handle.
-        if (handles.isEmpty()) return false;
-        for (XC_MethodHook.Unhook handle : handles) if (handle == null) return false;
-        return true;
+    private static boolean attachEntry(Class<?> type, String name, Class<?> result, XC_MethodHook hook) {
+        try {
+            Method entry = type.getDeclaredMethod(name, IBinder.class, PictureInPictureParams.class);
+            return entry.getReturnType() == result && XposedBridge.hookMethod(entry, hook) != null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
+            return false;
+        }
     }
 
     private static boolean isDiagProbeToken(Object[] args) {
@@ -240,17 +230,22 @@ public final class SystemServerAspectHook {
         return false;
     }
 
-    private static boolean syncFromTokenArg(Object[] args, boolean entering) {
+    private static void syncFromTokenArg(Object[] args, boolean entering) {
         Method m = forTokenLockedMethod;
-        if (args == null || args.length == 0 || !(args[0] instanceof IBinder) || m == null) return false;
+        if (args[0] == null || m == null) return;
         try {
-            Object ar = m.invoke(null, (IBinder) args[0]);
-            if (ar == null) return false;
-            if (syncActivityRecordPipFlag(ar, entering)) return true;
+            Object ar = m.invoke(null, args[0]);
+            if (ar == null) return;
+            boolean bridge = syncActivityRecordPipFlag(ar, entering);
+            if (!aspectAttached || !bridge || !globalConfig.unlockAspectRatio || args[1] == null) return;
+            Rational ratio = ((PictureInPictureParams) args[1]).getAspectRatio();
+            if (ratio == null || !PipAspect.extended(ratio.floatValue())) return;
             ActivityInfo info = (ActivityInfo) XposedHelpers.getObjectField(ar, "info");
-            return info != null && (info.flags & FLAG_SUPPORTS_PICTURE_IN_PICTURE) != 0;
-        } catch (ReflectiveOperationException | RuntimeException unavailable) {
-            return false;
+            if (!eligible(info, Binder.getCallingUid())) return;
+            Object display = XposedHelpers.getObjectField(ar, "mDisplayContent");
+            if (display != null) ASPECT_REQUEST.set(new AspectRequest(display, ratio.floatValue()));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            // Leave the host's validation unchanged.
         }
     }
 
@@ -365,10 +360,44 @@ public final class SystemServerAspectHook {
         if (pkg == null || clsName == null) {
             return false;
         }
-        return PipConfig.fallbackEnabled(prefs, pkg) && PipConstants.isPlayerActivityName(clsName.substring(clsName.lastIndexOf('.') + 1));
+        return HookPreferences.fallbackEnabled(pkg) && PipConstants.isPlayerActivityName(clsName.substring(clsName.lastIndexOf('.') + 1));
+    }
+
+    static boolean eligible(ActivityInfo info, int uid) {
+        return info != null && info.applicationInfo != null && info.applicationInfo.uid == uid
+                && (info.flags & FLAG_SUPPORTS_PICTURE_IN_PICTURE) != 0
+                && PipConstants.isBiliFamilyPackage(info.packageName);
+    }
+
+    static boolean matches(Float requested, float checked) {
+        return requested != null && checked == requested && PipAspect.extended(checked);
+    }
+
+    private static boolean attachValidator(ClassLoader cl) {
+        if (Build.VERSION.SDK_INT < 33) return false;
+        try {
+            Class<?> wm = Class.forName("com.android.server.wm.WindowManagerService", false, cl);
+            Class<?> display = Class.forName("com.android.server.wm.DisplayContent", false, cl);
+            Method method = wm.getDeclaredMethod("isValidPictureInPictureAspectRatio", display, float.class);
+            if (method.getReturnType() != boolean.class) return false;
+            return XposedBridge.hookMethod(method, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    AspectRequest request = ASPECT_REQUEST.get();
+                    if (request == null || request.display != param.args[0]
+                            || !matches(request.ratio, (float) param.args[1])) return;
+                    ASPECT_REQUEST.remove();
+                    if (!Boolean.FALSE.equals(param.getResult())) return;
+                    aspectUsed = true;
+                    param.setResult(true);
+                }
+            }) != null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
+            return false;
+        }
     }
 
     private static void hookAspectRatioValidation(ClassLoader cl, boolean ready) {
+        aspectAttached = ready && attachValidator(cl);
         try {
             Class<?> atms = XposedHelpers.findClassIfExists(
                     "com.android.server.wm.ActivityTaskManagerService", cl);
@@ -381,7 +410,8 @@ public final class SystemServerAspectHook {
                     Object lock = XposedHelpers.getObjectField(param.thisObject, "mGlobalLock");
                     ConfigSignals.register(context, new BroadcastReceiver() {
                         @Override public void onReceive(Context ctx, Intent intent) {
-                            if (ProcessProbe.respond(this, intent, ready)) return;
+                            if (ProcessProbe.respond(this, intent, ready, globalConfig != PipConfig.UNAVAILABLE,
+                                    aspectAttached, aspectUsed)) return;
                             if (!ConfigSignals.trusted(this)) return;
                             reloadPrefs(true);
                             synchronized (lock) {
@@ -391,6 +421,10 @@ public final class SystemServerAspectHook {
                             }
                         }
                     }, ProcessProbe.ACTION);
+                    if (aspectAttached) {
+                        try { PipAspect.advertise(context); }
+                        catch (RuntimeException denied) { aspectAttached = false; }
+                    }
                 }
             };
             // A missing method returns an empty set, not an exception. Register
@@ -399,22 +433,6 @@ public final class SystemServerAspectHook {
                     && XposedBridge.hookAllMethods(atms, "systemReady", registerSignals).isEmpty()) {
                 XposedBridge.log(TAG + "No task manager ready callback");
             }
-            XposedBridge.hookAllMethods(atms, "isValidPictureInPictureAspectRatio", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!Boolean.TRUE.equals(ASPECT_REQUEST.get())) return;
-                    PipConfig gCfg = reloadPrefs(false);
-                    if (!gCfg.globalEnabled || !gCfg.unlockAspectRatio) {
-                        return;
-                    }
-                    if (param.args != null && param.args.length > 0 && param.args[0] instanceof Rational) {
-                        Rational r = (Rational) param.args[0];
-                        if (!r.isNaN() && !r.isZero() && r.floatValue() >= 0.25f && r.floatValue() <= 4.0f) {
-                            param.setResult(Boolean.TRUE);
-                        }
-                    }
-                }
-            });
         } catch (Throwable t) {
             XposedBridge.log(TAG + "hookAspectRatioValidation error: " + t);
         }

@@ -16,11 +16,15 @@ public final class PipWindowCheck {
     private static final class Spring { private Size n = new Size(); }
 
     private static final class Animation {
-        void l(android.view.SurfaceControl.Transaction tx, android.graphics.RectF frame, float progress) {}
+        Object l(android.view.SurfaceControl.Transaction tx, android.graphics.RectF frame, float progress) { return null; }
     }
     private static final class Factory { Animation a() { return null; } }
     private static final class Listener {
         Animation c;
+        void a(android.graphics.RectF frame, float progress) {}
+    }
+    private static final class StaticOwner {
+        static Animation c;
         void a(android.graphics.RectF frame, float progress) {}
     }
     private static final class Collision {
@@ -49,6 +53,23 @@ public final class PipWindowCheck {
             assert entry.owner.getType() == entry.draw.getDeclaringClass();
             assert entry.submit.getDeclaringClass() == Listener.class;
         }
+        for (String[] pair : new String[][]{{"dna","ana"}, {"tla","qla"}}) {
+            ClassLoader stock = new ClassLoader(desktop(false,false)) {
+                @Override public Class<?> loadClass(String name) throws ClassNotFoundException {
+                    if (pair[0].equals(name)) return Factory.class;
+                    if (pair[1].equals(name)) return Listener.class;
+                    return getParent().loadClass(name);
+                }
+            };
+            assert LauncherPipMotion.Entry.resolve(stock).submit.getDeclaringClass() == Listener.class;
+        }
+        ClassLoader partial = new ClassLoader(desktop(true, true)) {
+            @Override public Class<?> loadClass(String name) throws ClassNotFoundException {
+                if ("hpa".equals(name)) return StaticOwner.class;
+                return getParent().loadClass(name);
+            }
+        };
+        assert LauncherPipMotion.Entry.resolve(partial).submit.getDeclaringClass() == Listener.class;
         try {
             LauncherPipMotion.Entry.resolve(desktop(false, false));
             throw new AssertionError("Unrelated Launcher classes selected");
@@ -104,15 +125,21 @@ public final class PipWindowCheck {
         assert !PipCompletion.terminal(STATE_STOPPED, null, standard, 500, 500, false);
         assert !PipCompletion.terminal(STATE_STOPPED, "error", standard, 500, 500, true);
         PipWindow.Sizes sizes = new PipWindow.Sizes();
-        sizes.record(null, .77f, 65);
-        sizes.record("video", .90f, 70);
-        assert sizes.resolve(null, 40, 65, 90) == .77f;
-        assert sizes.resolve("video", 40, 70, 75) == .75f;
-        assert sizes.resolve("other", 40, 55, 90) == .55f;
-        assert sizes.resolve("video", 40, 73, 95) == .73f;
-        assert sizes.resolve(null, 40, 65, 90) == .77f;
+        sizes.record(0, null, .77f, 65);
+        sizes.record(0, "video", .90f, 70);
+        assert sizes.resolve(0, null, 40, 65, .90f) == .77f;
+        assert sizes.resolve(0, "video", 40, 70, .75f) == .75f;
+        assert sizes.resolve(0, "other", 40, 55, .90f) == .55f;
+        assert sizes.resolve(0, "video", 40, 73, .95f) == .73f;
+        assert sizes.resolve(0, null, 40, 65, .90f) == .77f;
+        sizes.record(1, null, 1.5f, 65);
+        assert sizes.resolve(1, null, 40, 65, 1.8f) == 1.5f;
+        assert sizes.resolve(1, null, 40, 65, .90f) == .90f;
+        assert sizes.resolve(0, null, 40, 65, .90f) == .77f;
+        sizes.forget(null);
+        assert sizes.resolve(1, null, 40, 65, 1.8f) == .65f;
         sizes.clear();
-        assert sizes.resolve(null, 40, 65, 90) == .65f;
+        assert sizes.resolve(0, null, 40, 65, .90f) == .65f;
         System.out.println("Launcher source, media ownership, capabilities, completion and size scopes passed");
     }
 }

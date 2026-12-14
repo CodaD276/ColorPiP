@@ -10,14 +10,19 @@ outdir.mkdir(exist_ok=True,parents=True)
 sources=[]
 classes=[]
 import re
-for src in sorted(Path("tests").glob("*/*.java")):
+# The framework substitutes have the same fully qualified names in different groups.
+# Compile each against the unmodified production JAR on its own classpath.
+group=os.getenv("COLORPIP_REGRESSION")
+directory=Path("tests/regression")/group if group else Path("tests")
+if group: os.environ["CP_PROBES"]=str(directory.resolve())
+for src in sorted(directory.glob("*.java" if group else "*/*.java")):
  if src.parent.name=="gpu": continue
  text=src.read_text(encoding="utf8")
  name=re.search(r"^package (.*?);",text,re.M)[1]+"."+src.stem
  if len(sys.argv)>3 and src.stem not in sys.argv[3:]: continue
  f=outdir/src.name
  f.write_text(re.sub(r"sdk\s*=\s*36","sdk="+str(api),text),encoding="utf8")
- classes.append(name)
+ if not group or src.stem.endswith(("Probe","Audit")): classes.append(name)
  sources.append(f)
 assert classes
 os.environ['CPUI']=str(outdir)
@@ -38,7 +43,7 @@ loc.mkdir(exist_ok=True,parents=True)
 sdk=Path(os.environ['ANDROID_HOME'])/'platforms/android-36/android.jar'
 cp=os.pathsep.join(str(k) for k in jars if '1.80.2' not in str(k))
 sp.run(['javac','-proc:none','-encoding','UTF-8','-cp',cp+os.pathsep+str(sdk),'-d',dest,*sources],check=True)
-args=['java','--add-opens=java.base/jdk.internal.access=ALL-UNNAMED','--add-opens=java.base/java.io=ALL-UNNAMED','--add-opens=java.base/java.lang=ALL-UNNAMED','-Xmx1700m','-Djava.awt.headless=true','-Dfile.encoding=UTF-8','-Drobolectric.graphicsMode=NATIVE', '-Drobolectric.offline=true','-Drobolectric.dependency.dir='+str(next(m.glob(release+'-robolectric-*-i7'))),'-cp',cp+os.pathsep+str(sdk),'org.junit.runner.JUnitCore',*classes]
+args=['java','--add-opens=java.base/jdk.internal.access=ALL-UNNAMED','--add-opens=java.base/java.io=ALL-UNNAMED','--add-opens=java.base/java.lang=ALL-UNNAMED','-Xmx1700m','-Djava.awt.headless=true','-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Drobolectric.graphicsMode=NATIVE', '-Drobolectric.offline=true','-Drobolectric.dependency.dir='+str(next(m.glob(release+'-robolectric-*-i7'))),'-cp',cp+os.pathsep+str(sdk),'org.junit.runner.JUnitCore',*classes]
 if os.environ.get('CP_CAPTURE')=='yes':
  args.insert(1,'-Dcp.capture=true')
 with open(outdir/'robo.log','w',encoding='utf8') as log:

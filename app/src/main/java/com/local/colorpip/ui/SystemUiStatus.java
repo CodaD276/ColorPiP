@@ -25,6 +25,9 @@ enum SystemUiStatus {
         if (!extras.getBoolean("prefs_readable")) return UNREADABLE;
         if (!extras.containsKey("shell_supported") && !extras.containsKey("pip2_ready")) return UNKNOWN;
         if (!extras.getBoolean("shell_supported", extras.getBoolean("pip2_ready"))) return UNSUPPORTED;
+        if (extras.containsKey("menu_attached") && !extras.getBoolean("menu_attached")) return UNSUPPORTED;
+        String shell = extras.getString("shell_runtime", "");
+        if (!"PiP2".equals(shell) && !"PiP".equals(shell)) return UNKNOWN;
         return READY;
     }
 }

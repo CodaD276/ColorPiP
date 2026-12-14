@@ -23,13 +23,27 @@ final class PipWindow {
 
     private PipWindow() {}
 
-    static Object itemKey(long queueId, MediaMetadata metadata) {
+    static java.util.List<?> itemKey(long queueId, MediaMetadata metadata) {
         String mediaId = metadata == null ? null : metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID);
         String mediaUri = metadata == null ? null : metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_URI);
         String title = metadata == null ? null : metadata.getString(MediaMetadata.METADATA_KEY_TITLE);
         long duration = metadata == null ? 0L : metadata.getLong(MediaMetadata.METADATA_KEY_DURATION);
         return java.util.Arrays.asList(
                 queueId, mediaId, mediaUri, mediaId == null && mediaUri == null ? title : null, duration);
+    }
+
+    static java.util.List<?> itemKey(PlaybackState state, MediaMetadata metadata) {
+        return itemKey(state == null ? -1L : state.getActiveQueueItemId(), metadata);
+    }
+
+    // Only an opaque item fingerprint crosses processes. Never send the title or URI.
+    static String itemToken(MediaController media) {
+        return itemToken(media.getPlaybackState(), media.getMetadata());
+    }
+
+    static String itemToken(PlaybackState state, MediaMetadata metadata) {
+        String json = new org.json.JSONArray(itemKey(state, metadata)).toString();
+        return java.util.UUID.nameUUIDFromBytes(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
     }
 
     static int actions(MediaController media) {
@@ -99,19 +113,28 @@ final class PipWindow {
             Value(float fraction, int saved) { this.fraction = fraction; this.saved = saved; }
         }
 
-        private final Map<String, Value> values = new HashMap<>();
-        synchronized void record(String scope, float fraction, int saved) {
-            if (fraction > 0f && Float.isFinite(fraction)) values.put(scope, new Value(fraction, saved));
+        private final Map<Integer, Map<String, Value>> values = new HashMap<>();
+        synchronized void record(int display, String scope, float fraction, int saved) {
+            if (fraction > 0f && Float.isFinite(fraction))
+                values.computeIfAbsent(display, id -> new HashMap<>()).put(scope, new Value(fraction, saved));
         }
-        synchronized float resolve(String scope, int min, int saved, int max) {
-            Value value = values.get(scope);
-            if (value == null || value.saved != saved) {
-                values.remove(scope);
+
+        // Both the remembered fraction and the limit are in area units. For a
+        // portrait movie either can exceed 1 even on a display with maxWidth < 100%.
+        synchronized float resolve(int display, String scope, int min, int saved, float limit) {
+            Map<String, Value> entries = values.get(display);
+            Value value = entries == null ? null : entries.get(scope);
+            if (value == null) return saved / 100f;
+            if (value.saved != saved) {
+                entries.remove(scope);
                 return saved / 100f;
             }
-            return Math.max(min / 100f, Math.min(max / 100f, value.fraction));
+            return Math.max(min / 100f, Math.min(limit, value.fraction));
         }
-        synchronized void forget(String scope) { values.remove(scope); }
+
+        synchronized void forget(String scope) {
+            for (Map<String, Value> entries : values.values()) entries.remove(scope);
+        }
         synchronized void clear() { values.clear(); }
     }
 }

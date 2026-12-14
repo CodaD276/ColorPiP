@@ -1,5 +1,7 @@
 package com.local.colorpip.ui;
 
+import com.local.colorpip.core.PrefsStore;
+
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -18,7 +20,6 @@ import android.view.View;
 /** The app editor's blue selection surface. No involvement in SystemUI or PiP playback. */
 public final class FacetDrawable extends Drawable implements
         SharedPreferences.OnSharedPreferenceChangeListener {
-    private static final String PREF = "loop";
     private static final long EPOCH = SystemClock.uptimeMillis() - 1080L;
     private static final int LIGHT = 0x99ddff;
     private static final float STEP = .288675135f; // 1 / (2 * sqrt(3))
@@ -39,15 +40,15 @@ public final class FacetDrawable extends Drawable implements
     };
 
     private static SharedPreferences preferences(Context context) {
-        return context.getSharedPreferences("colorpip_motion", Context.MODE_PRIVATE);
+        return PrefsStore.motion(context);
     }
 
     public static void setMode(Context context, boolean loop) {
-        preferences(context).edit().putBoolean(PREF, loop).apply();
+        preferences(context).edit().putBoolean(PrefsStore.LOOP_KEY, loop).apply();
     }
 
     public static boolean isLoop(Context context) {
-        return preferences(context).getBoolean(PREF, true);
+        return preferences(context).getBoolean(PrefsStore.LOOP_KEY, true);
     }
 
     public static void apply(View target, ThemePalette palette, int radiusDp) {
@@ -76,13 +77,13 @@ public final class FacetDrawable extends Drawable implements
         baseColor = color;
         data = MotionData.get(context);
         SharedPreferences prefs = preferences(context);
-        loop = prefs.getBoolean(PREF, true);
+        loop = prefs.getBoolean(PrefsStore.LOOP_KEY, true);
         // SharedPreferences stores listeners weakly. No activity or view is retained here.
         prefs.registerOnSharedPreferenceChangeListener(this);
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
-        loop = prefs.getBoolean(PREF, true);
+        loop = prefs.getBoolean(PrefsStore.LOOP_KEY, true);
         pulse = -1L;
         stopTick();
         invalidateSelf();

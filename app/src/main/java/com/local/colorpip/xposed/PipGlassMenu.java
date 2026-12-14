@@ -36,7 +36,19 @@ final class PipGlassMenu {
         session = media;
         if (menuCapture == null) return;
         menuCapture.follow(media);
-        if (active) menuCapture.resume();
+        if (active && menuCapture.holding) {
+            // Geometry can be identical when the user reopens mid-fade. The
+            // player already received a hide and needs a fresh show + receiver.
+            if (biliFrameSource != null) {
+                biliFrameSource = observeBiliFrameSource(view);
+                sourceAcknowledged = false;
+                sentGlassBounds = null;
+                glassStart = android.os.SystemClock.uptimeMillis();
+                pendingRetries = 3;
+                view.invalidate();
+            }
+            menuCapture.resume();
+        }
     }
 
     static void show(ViewGroup menuView, PipMenuLayer layer, String owner, MediaController media, boolean appProvidesFrame,
@@ -81,7 +93,7 @@ final class PipGlassMenu {
     private static PipMenuCapture menuCapture;
     private static boolean captureUnavailable;
     private static android.os.ResultReceiver biliFrameSource;
-    private static boolean biliUsesTaskFrame, sourceAcknowledged;
+    private static boolean biliUsesTaskFrame, sourceAcknowledged, allowTaskVideo;
 
     private static android.os.ResultReceiver observeBiliFrameSource(ViewGroup menu) {
         return new android.os.ResultReceiver(menu.getHandler()) {
@@ -95,6 +107,8 @@ final class PipGlassMenu {
                 else if (!biliUsesTaskFrame) PipOptics.report("静态玻璃 · " +
                         (info == null ? "无可用画面" : info.getString("reason", "无可用画面")));
                 if (biliUsesTaskFrame) {
+                    allowTaskVideo = info != null && info.getBoolean("allow_task_video");
+                    if (menuCapture != null) menuCapture.allowVideo(allowTaskVideo);
                     // This reply can race a resize. Use the next traversal's geometry,
                     // and keep an existing capture alive across layout requests.
                     if (menuCapture == null && !captureUnavailable) {
@@ -144,13 +158,14 @@ final class PipGlassMenu {
             if (animation instanceof Animator && ((Animator)animation).isRunning()) {
                 PipMenuCapture capture = menuCapture;
                 if (!capture.holding) {
+                    int closing = ++generation;
                     capture.hold();
                     if (biliFrameSource != null)
                         fadePlayerGlass(menu, glassMenuOwner, duration);
                     ((Animator)animation).addListener(new AnimatorListenerAdapter() {
                         @Override public void onAnimationEnd(Animator ended) {
                             ended.removeListener(this);
-                            if (menuCapture == capture && capture.holding
+                            if (generation == closing && menuCapture == capture && capture.holding
                                     && Boolean.FALSE.equals(menu.getTag(TAG_MENU_INTENDED_ACTIVE)))
                                 concealMenuGlass(menu, 0);
                         }
@@ -163,12 +178,12 @@ final class PipGlassMenu {
         detachGlassObserver();
         String owner = glassMenuOwner;
         glassMenu=null;glassControls=null;glassMenuOwner=null;
+        boolean notifyPlayer = biliFrameSource != null && !holding();
         if (menuCapture != null) {
             menuCapture.close();
             menuCapture = null;
         }
         captureUnavailable = false;
-        boolean notifyPlayer = biliFrameSource != null;
         glassLayer = null;
         taskToken = null;
         session = null;
@@ -190,7 +205,7 @@ final class PipGlassMenu {
     }
 
     private static void publishMenuGlass(ViewGroup menu,List<View> controls,int retries) {
-        if (!visualScreenReady || glassMenu != menu || !isMenuActiveOrShowing(menu)) return;
+        if (!visualScreenReady || glassMenu != menu || holding() || !isMenuActiveOrShowing(menu)) return;
         int width = menu.getWidth(), height = menu.getHeight();
         int count = 0;
         for (int i=0; i<controls.size(); i++) {
@@ -276,6 +291,7 @@ final class PipGlassMenu {
             }
         }
         menuCapture.follow(session);
+        menuCapture.allowVideo(biliFrameSource == null || (sourceAcknowledged && allowTaskVideo));
         menuCapture.update(sentGlassBounds, sentRoundness, width, height, sentGlassProfile);
     }
 

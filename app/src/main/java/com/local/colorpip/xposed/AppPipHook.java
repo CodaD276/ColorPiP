@@ -8,7 +8,6 @@ import android.content.Context;
 import android.content.Intent;
 import com.local.colorpip.core.ConfigSignals;
 import com.local.colorpip.core.ProcessProbe;
-import android.app.PictureInPictureParams;
 import android.content.res.Configuration;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
@@ -16,7 +15,6 @@ import android.os.Build;
 import android.os.Looper;
 import android.os.Handler;
 import android.os.SystemClock;
-import android.util.Rational;
 import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.View;
@@ -27,7 +25,6 @@ import android.widget.EditText;
 import com.local.colorpip.core.PipConfig;
 import com.local.colorpip.core.PipConstants;
 
-import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.Locale;
@@ -36,7 +33,6 @@ import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -59,8 +55,17 @@ public final class AppPipHook {
         WeakReference<Surface> surfaceRef = new WeakReference<>(null);
         volatile int width;
         volatile int height;
-        String mime;
-        volatile String hdrType;
+        String sourceTransfer;
+        volatile String outputTransfer;
+
+        String transfer() {
+            // A video/raw report may describe a tone-mapped output. It cannot
+            // erase HDR stream metadata or turn an unknown transfer into SDR.
+            String output = outputTransfer;
+            if (output == null || (sourceTransfer != null && !"SDR".equals(sourceTransfer)))
+                return sourceTransfer;
+            return output;
+        }
         volatile float fps;
         long[] ptsSamples = new long[11];
         int sampleCount;
@@ -77,9 +82,8 @@ public final class AppPipHook {
         Float appliedSize, appliedPad;
     }
 
-    private static XSharedPreferences prefs;
     private static String targetPkg;
-    private static volatile PipConfig config = PipConfig.defaults();
+    private static volatile PipConfig config = PipConfig.UNAVAILABLE;
     private static volatile boolean inPip;
     private static volatile WeakReference<Activity> pipActivityRef = new WeakReference<>(null);
     private static final class CodecBinding {
@@ -114,12 +118,6 @@ public final class AppPipHook {
             return;
         }
         targetPkg = lpparam.packageName;
-        prefs = new XSharedPreferences(PipConstants.MODULE_PACKAGE, PipConstants.PREFS_NAME);
-        File pf = prefs.getFile();
-        if (pf == null || !pf.canRead()) {
-            INSTALLED.set(false);
-            return;
-        }
         reloadConfig();
         final boolean mainProcess = targetPkg.equals(lpparam.processName);
         XposedHelpers.findAndHookMethod(Instrumentation.class, "callApplicationOnCreate", Application.class,
@@ -127,9 +125,11 @@ public final class AppPipHook {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
                         Application app = (Application)param.args[0];
                         boolean report = mainProcess && targetPkg.equals(app.getPackageName());
+                        if (report) PipAspect.query(app);
                         ConfigSignals.register(app, new BroadcastReceiver() {
                             @Override public void onReceive(Context context, Intent intent) {
-                                if (ProcessProbe.respond(this, intent, lifecycleReady)) return;
+                                if (ProcessProbe.respond(this, intent, lifecycleReady,
+                                        config != PipConfig.UNAVAILABLE, null, null)) return;
                                 if (!ConfigSignals.trusted(this)) return;
                                 String key = intent.getStringExtra(PipConstants.EXTRA_CHANGED_KEY);
                                 if (key != null && key.startsWith(PipConstants.PREFIX_APP)
@@ -153,7 +153,6 @@ public final class AppPipHook {
                     }
                 });
         boolean attached = hookActivityPipLifecycle();
-        hookPipParamsGeneralization();
         hookMediaCodec();
         hookSurfaceFrameRate();
         hookSubtitleViews(lpparam.classLoader);
@@ -164,15 +163,7 @@ public final class AppPipHook {
     }
 
     private static void reloadConfig() {
-        try {
-            if (prefs != null) {
-                File f = prefs.getFile();
-                if (f != null && f.canRead()) {
-                    prefs.reload();
-                    config = PipConfig.resolve(prefs, targetPkg);
-                }
-            }
-        } catch (Throwable ignored) {}
+        config = HookPreferences.read(targetPkg);
     }
 
     private static void leavePip(Activity act) {
@@ -224,42 +215,6 @@ public final class AppPipHook {
         return attached;
     }
 
-    private static void hookPipParamsGeneralization() {
-        if (Build.VERSION.SDK_INT < 31) {
-            return;
-        }
-        try {
-            XposedHelpers.findAndHookMethod(
-                    PictureInPictureParams.Builder.class,
-                    "setAspectRatio",
-                    Rational.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!config.globalEnabled || !config.unlockAspectRatio
-                                    || param.args == null || param.args.length == 0
-                                    || !(param.args[0] instanceof Rational)) {
-                                return;
-                            }
-                            Rational r = (Rational) param.args[0];
-                            CodecSession video = activeVideo;
-                            if (r.isNaN() || r.isInfinite()
-                                    || r.getDenominator() <= 0 || r.getNumerator() <= 0
-                                    || video == null || video.width <= 0 || video.height <= 0) {
-                                return;
-                            }
-                            float appRatio = r.floatValue();
-                            float realRatio = (float) video.width / video.height;
-                            if ((appRatio >= 2.34f && realRatio > appRatio + 0.05f)
-                                    || (appRatio <= 0.43f && realRatio < appRatio - 0.05f)) {
-                                float clamped = Math.max(0.25f, Math.min(4.0f, realRatio));
-                                param.args[0] = new Rational(Math.round(clamped * 1000f), 1000);
-                            }
-                        }
-                    });
-        } catch (Throwable ignored) {}
-    }
-
     static boolean protectsVideoAudio() {
         return inPip && config.globalEnabled && config.audioFocusGuard && pipActivityRef.get() != null
                 && (pipOutput.get() != null || NativePipBridgeHook.isBridgeActiveFor(pipActivityRef.get()))
@@ -273,6 +228,16 @@ public final class AppPipHook {
         Surface previous = pipOutput.get();
         if (previous == output) return;
         pipOutput = new WeakReference<>(output);
+        if (output != null) {
+            synchronized (CODEC_SESSIONS) {
+                CodecSession best = null;
+                for (CodecSession candidate : CODEC_SESSIONS.values()) {
+                    if (!candidate.retired && candidate.surfaceRef.get() == output
+                            && (best == null || candidate.lastFrameMs > best.lastFrameMs)) best = candidate;
+                }
+                activeVideo = best;
+            }
+        }
         if (previous != null) restoreSurfaceRate(previous, null);
         if (config.frameRateSynergy) refreshActiveSurfaceFrameRate();
     }
@@ -404,7 +369,7 @@ public final class AppPipHook {
                                                 session.loggedSpec = true;
                                                 XposedBridge.log(TAG + targetPkg + " Video spec (PTS): "
                                                         + session.width + "x" + session.height
-                                                        + " @ " + session.fps + "fps (" + session.hdrType + ")");
+                                                        + " @ " + session.fps + "fps (" + session.transfer() + ")");
                                             }
                                             maybeApplySessionSurfaceRate(session);
                                         }
@@ -501,8 +466,11 @@ public final class AppPipHook {
         CodecSession session = new CodecSession();
         session.surfaceRef = new WeakReference<>(surface);
         synchronized (CODEC_SESSIONS) {
-            updateSessionFromFormat(session, fmt);
-            activeVideo = session;
+            session.sourceTransfer = readTransfer(fmt);
+            updateVideoSpec(session, fmt);
+            // A feed can configure the next decoder while the visible player is paused.
+            Surface output = pipOutput.get();
+            if (activeVideo == null && (output == null || output == surface)) activeVideo = session;
             CODEC_SESSIONS.put(codec, session);
             binding = new CodecBinding(codec, session);
         }
@@ -511,14 +479,31 @@ public final class AppPipHook {
 
     private static void noteFrame(CodecSession session) {
         session.lastFrameMs = SystemClock.uptimeMillis();
-        activeVideo = session;
+        Surface output = pipOutput.get();
+        if (output == null || output == session.surfaceRef.get()) activeVideo = session;
+    }
+
+    private static String readTransfer(MediaFormat fmt) {
+        String mime = safeGetString(fmt, MediaFormat.KEY_MIME);
+        if (mime != null && mime.toLowerCase(Locale.ROOT).contains("dolby-vision")) return "Dolby Vision";
+        if (fmt.containsKey("hdr10-plus-info")) return "HDR10+/Vivid";
+        if (!fmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER))
+            return fmt.containsKey(MediaFormat.KEY_HDR_STATIC_INFO) ? "HDR" : null;
+        switch (safeGetInt(fmt, MediaFormat.KEY_COLOR_TRANSFER, -1)) {
+            case MediaFormat.COLOR_TRANSFER_ST2084: return "HDR10/PQ";
+            case MediaFormat.COLOR_TRANSFER_HLG: return "HLG";
+            case MediaFormat.COLOR_TRANSFER_SDR_VIDEO: return "SDR";
+            default: return "unknown";
+        }
     }
 
     private static void updateSessionFromFormat(CodecSession s, MediaFormat fmt) {
-        String mime = safeGetString(fmt, MediaFormat.KEY_MIME);
-        if (mime != null && !mime.isEmpty()) {
-            s.mime = mime;
-        }
+        String transfer = readTransfer(fmt);
+        if (transfer != null) s.outputTransfer = transfer;
+        updateVideoSpec(s, fmt);
+    }
+
+    private static void updateVideoSpec(CodecSession s, MediaFormat fmt) {
         int w = safeGetInt(fmt, MediaFormat.KEY_WIDTH, 0);
         int h = safeGetInt(fmt, MediaFormat.KEY_HEIGHT, 0);
         int rot = safeGetInt(fmt, MediaFormat.KEY_ROTATION, 0);
@@ -533,26 +518,6 @@ public final class AppPipHook {
         if (h > 0) {
             s.height = h;
         }
-        if (s.mime != null && s.mime.toLowerCase(Locale.ROOT).contains("dolby-vision")) {
-            s.hdrType = "Dolby Vision";
-        } else {
-            boolean hasHdr10Plus = false;
-            try {
-                hasHdr10Plus = fmt.containsKey("hdr10-plus-info");
-            } catch (Throwable ignored) {}
-            if (hasHdr10Plus) {
-                s.hdrType = "HDR10+/Vivid";
-            } else {
-                int ct = safeGetInt(fmt, MediaFormat.KEY_COLOR_TRANSFER, -1);
-                if (ct == MediaFormat.COLOR_TRANSFER_ST2084) {
-                    s.hdrType = "HDR10/PQ";
-                } else if (ct == MediaFormat.COLOR_TRANSFER_SDR_VIDEO) {
-                    s.hdrType = "SDR";
-                } else if (ct == MediaFormat.COLOR_TRANSFER_HLG) {
-                    s.hdrType = "HLG";
-                }
-            }
-        }
         float fmtFps = safeGetFrameRate(fmt);
         if (fmtFps >= 10f && fmtFps <= 125f) {
             float fps = snapStandardFps(fmtFps);
@@ -564,7 +529,7 @@ public final class AppPipHook {
             if (!s.loggedSpec && s.width > 0) {
                 s.loggedSpec = true;
                 XposedBridge.log(TAG + targetPkg + " Video spec: "
-                        + s.width + "x" + s.height + " @ " + s.fps + "fps (" + s.hdrType + ")");
+                        + s.width + "x" + s.height + " @ " + s.fps + "fps (" + s.transfer() + ")");
             }
         }
     }
@@ -604,14 +569,12 @@ public final class AppPipHook {
         return t > 0L && (SystemClock.uptimeMillis() - t) <= maxAgeMs;
     }
 
-    static int getLastVideoWidth() {
+    static android.util.Rational lastVideoRatio() {
         CodecSession video = activeVideo;
-        return video != null ? video.width : 0;
-    }
-
-    static int getLastVideoHeight() {
-        CodecSession video = activeVideo;
-        return video != null ? video.height : 0;
+        if (video == null || video.retired) return null;
+        int width = video.width;
+        int height = video.height;
+        return width > 0 && height > 0 ? new android.util.Rational(width, height) : null;
     }
 
     // Surface identity matters: feed preload and the current player can render concurrently.
@@ -624,13 +587,13 @@ public final class AppPipHook {
                 if (match != null) return null;
                 match = session;
             }
-            return match == null ? null : match.hdrType;
+            return match == null ? null : match.transfer();
         }
     }
 
     static boolean isHdrSurface(Surface surface) {
         String transfer = surfaceTransfer(surface);
-        return transfer != null && !"SDR".equals(transfer);
+        return transfer != null && !"SDR".equals(transfer) && !"unknown".equals(transfer);
     }
 
     static void applyExternalVideoSurfaceVote(Surface surface, float fps, boolean activePip, String source) {

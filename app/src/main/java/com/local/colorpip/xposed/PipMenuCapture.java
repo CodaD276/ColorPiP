@@ -47,6 +47,21 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
     private long pausePosition, queueId;
     private Object item;
     private MediaController.Callback changes;
+    private boolean allowVideo = true;
+
+    void allowVideo(boolean allow) {
+        if (allowVideo == allow) return;
+        allowVideo = allow;
+        refresh(false);
+    }
+
+    // No session, buffering and a transient missing state are not proof of still video.
+    private static boolean still(PlaybackState state) {
+        if (state == null) return false;
+        int value = state.getState();
+        return value == PlaybackState.STATE_PAUSED || value == PlaybackState.STATE_STOPPED
+                || value == PlaybackState.STATE_ERROR;
+    }
 
     private void refresh(boolean newContent) {
         // Playback changes replace the sampling request, not the visible material.
@@ -69,14 +84,21 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
         if (closed || next == media || (media != null && next != null
                 && media.getSessionToken().equals(next.getSessionToken()))) return;
         unbind();
+        // A menu without a controller can use live task frames. Once a known
+        // session ends, drop its samples until a replacement is actually bound.
+        if (next == null) {
+            sampling.disable();
+            invalidateSelf();
+            return;
+        }
         media = next;
         sampling.paused = false;
-        if (media != null) try {
+        try {
             changes = new MediaController.Callback() {
                 @Override public void onPlaybackStateChanged(PlaybackState state) {
                     if (this != changes) return;
                     boolean wasPaused = sampling.paused;
-                    sampling.paused = state != null && state.getState() == PlaybackState.STATE_PAUSED;
+                    sampling.paused = still(state);
                     long position = sampling.paused ? state.getPosition() : -1;
                     long nextId = state == null ? -1L : state.getActiveQueueItemId();
                     if (nextId != queueId) {
@@ -92,7 +114,7 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
                     if (this != changes) return;
                     Object next = PipWindow.itemKey(queueId, data);
                     // Some players repeat the same metadata for every toggle.
-                    if (data == null || !next.equals(item)) refresh(true);
+                    if (!next.equals(item)) refresh(true);
                     item = next;
                 }
                 @Override public void onSessionDestroyed() {
@@ -103,7 +125,7 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
             PlaybackState state = media.getPlaybackState();
             queueId = state == null ? -1L : state.getActiveQueueItemId();
             item = PipWindow.itemKey(queueId, media.getMetadata());
-            sampling.paused = state != null && state.getState() == PlaybackState.STATE_PAUSED;
+            sampling.paused = still(state);
             pausePosition = sampling.paused ? state.getPosition() : -1;
         } catch (RuntimeException detached) { unbind(); }
         refresh(true);
@@ -150,6 +172,10 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
 
     void hold() {
         holding = true;
+        // Keep only the lens texture during Shell's fade. A frozen task frame
+        // must not cover a video that is still advancing underneath the menu.
+        sampling.refresh();
+        invalidateSelf();
     }
 
     void resume() {
@@ -160,11 +186,11 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
     }
 
     private void schedule() {
-        if (sampling.schedule()) menu.postOnAnimation(tick);
+        if (!holding && sampling.schedule()) menu.postOnAnimation(tick);
     }
 
     private void request() {
-        int token = sampling.start(menu.isAttachedToWindow() && task.isValid() && controls.isValid()
+        int token = sampling.start(!holding && menu.isAttachedToWindow() && task.isValid() && controls.isValid()
                 && geometry != null && geometry.rects.length > 0);
         if (token < 0) return;
         int w = width, h = height;
@@ -188,6 +214,8 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
 
     private void publish(int token, Sample frame) {
         if (!sampling.complete(token)) {
+            // This buffer has never been handed to a shader or a display list.
+            if (frame != null && frame.pixels != null) frame.pixels.recycle();
             schedule();
             return;
         }
@@ -232,8 +260,11 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
         // SDR playback keeps the video and all six lenses on the same timestamp.
         // Never cover native highlights with a task snapshot. Freeze only the
         // lenses when paused, so independent subtitles keep updating normally.
-        if (frame.sdr && sampling.coversVideo()) canvas.drawBitmap(frame.pixels, null, frameBounds, framePaint);
-        try { material.draw(canvas, geometry); }
+        try {
+            if (frame.sdr && allowVideo && sampling.coversVideo())
+                canvas.drawBitmap(frame.pixels, null, frameBounds, framePaint);
+            material.draw(canvas, geometry);
+        }
         catch (RuntimeException | LinkageError unsupported) { fallback("材质绘制不可用"); }
     }
 
@@ -333,6 +364,9 @@ final class PipMenuCapture extends Drawable implements AutoCloseable {
                     hdr |= color.equals(ColorSpace.get(ColorSpace.Named.BT2020_PQ))
                             || color.equals(ColorSpace.get(ColorSpace.Named.BT2020_HLG));
                 }
+                if (!hdr && (color.getId() < 0 || color.equals(ColorSpace.get(ColorSpace.Named.LINEAR_SRGB))
+                        || color.equals(ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB))))
+                    return Sample.UNAVAILABLE;
                 // Verify that a separate SDR base actually exists before sampling HDR.
                 Bitmap pixels = hdr && android.os.Build.VERSION.SDK_INT >= 34
                         ? (Bitmap)asBitmap.invoke(shot)

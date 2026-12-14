@@ -179,16 +179,18 @@ final class StudioChrome extends FrostFrame {
         boolean wide = w > h;
         int gutter = p.unit(4.4f), gap = p.dp(wide ? 6 : 12);
         int top = safe.top;
+        // Large-screen Android can ignore portrait orientation. Keep the sky full bleed.
+        int rail = Math.max(0, (w - safe.left - safe.right - p.dp(wide ? 1000 : 600)) / 2);
         int header = p.dp(wide ? 48 : 62);
         int height = p.dp(wide ? 50 : h / p.density < 660 ? 56 : 60);
         int margin = Math.max(safe.bottom, p.dp(wide ? 4 : 10));
         int bottom = expanded ? safe.bottom : margin + height + gap;
         LayoutParams lp = (LayoutParams) dock.getLayoutParams();
         lp.height = height;
-        lp.setMargins(safe.left + gutter, 0, safe.right + gutter, margin);
+        lp.setMargins(safe.left + rail + gutter, 0, safe.right + rail + gutter, margin);
         ((LayoutParams) selection.getLayoutParams()).width =
                 Math.max(0, w - lp.leftMargin - lp.rightMargin - dock.getPaddingLeft() - dock.getPaddingRight()) / 3;
-        stack.setPadding(safe.left, top, safe.right, bottom);
+        stack.setPadding(safe.left + rail, top, safe.right + rail, bottom);
         for (LinearLayout column : pages) column.getChildAt(0).getLayoutParams().height = header;
         pages[1].setPadding(0, 0, 0, Math.max(0, keyboard - bottom));
         editor.arrange(wide, expanded, Math.round(h * .618f) - top - header, safe);

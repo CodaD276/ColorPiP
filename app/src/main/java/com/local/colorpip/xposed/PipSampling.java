@@ -50,6 +50,8 @@ final class PipSampling<T> {
         if (newContent) blocked = false;
     }
 
-    void disable() { blocked = true; publish(null); }
+    // Cancellation and publication share a generation. A worker already inside
+    // captureLayers must not republish its frame, even after a subsequent retry.
+    void disable() { blocked = true; invalidate(false); }
     void close() { closed = true; publish(null); }
 }

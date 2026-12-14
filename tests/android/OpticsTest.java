@@ -1,6 +1,7 @@
 package com.local.colorpip.xposed;
 
 import android.graphics.*;
+import android.hardware.DataSpace;
 import com.local.colorpip.core.PipGlassProfile;
 import java.io.*;
 import org.junit.Test;
@@ -13,6 +14,16 @@ import static org.junit.Assert.*;
 @Config(sdk=36)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class OpticsTest {
+    @Test public void decoderFrameRequiresSdrTransfer() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        for (int space : new int[]{DataSpace.DATASPACE_SRGB, DataSpace.DATASPACE_DISPLAY_P3,
+                DataSpace.DATASPACE_BT709, DataSpace.DATASPACE_BT601_525})
+            assertTrue(SdrGlassRenderer.sdrFrame(space));
+        for (int space : new int[]{DataSpace.DATASPACE_UNKNOWN, DataSpace.DATASPACE_SRGB_LINEAR,
+                DataSpace.DATASPACE_BT2020_PQ, DataSpace.DATASPACE_BT2020_HLG})
+            assertFalse(SdrGlassRenderer.sdrFrame(space));
+    }
+
     @Test public void metadataIdentitySurvivesActionChanges() {
         android.media.MediaMetadata.Builder builder = new android.media.MediaMetadata.Builder()
                 .putString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID,"one")
@@ -66,7 +77,12 @@ public class OpticsTest {
     }
 
     @Test public void nativeEdgeSpread() {
-        float sigma=6;
+        verifyBlur(6f);
+        for (int shortSide : new int[]{18,56,64})
+            verifyBlur(PipBackdropBlur.sigma(shortSide, PipGlassProfile.DEFAULT.backdropBlurGain()));
+    }
+
+    private static void verifyBlur(float sigma) {
         Paint p=new Paint();
         p.setMaskFilter(new BlurMaskFilter(PipBackdropBlur.androidRadius(sigma),BlurMaskFilter.Blur.NORMAL));
         Bitmap target=Bitmap.createBitmap(160,100,Bitmap.Config.ARGB_8888);
@@ -87,7 +103,7 @@ public class OpticsTest {
             }
             if (weight*255>25 && weight*255<230) spread++;
         }
-        System.out.println("10-90 edge: mask="+width+"px taps="+spread+"px");
+        System.out.println("10-90 edge: sigma="+sigma+" mask="+width+"px taps="+spread+"px");
         assertEquals(spread,width,3);
     }
 
@@ -163,15 +179,41 @@ public class OpticsTest {
             try(FileOutputStream out=new FileOutputStream(new File(System.getenv("CPUI"),"lens-"+strength+".png"))) {
                 result.compress(Bitmap.CompressFormat.PNG,100,out);
             }
-            // Exercise both filters and reuse on an Android recording canvas.
-            material.setProfile(PipGlassProfile.DEFAULT);
-            RenderNode node=new RenderNode("fixture");
-            node.setPosition(0,0,w,h);
-            for(int i=0;i<2;i++) {
-                material.draw(node.beginRecording(),g);
-                node.endRecording();
-                assertTrue(node.hasDisplayList());
+            // Recording, not a pixel readback. Check the real blur and clip
+            // chain for the same six F16 lenses, including cached replays.
+            PipGlassProfile.Control blur=PipGlassProfile.Control.BACKDROP_BLUR;
+            for (int level:new int[]{blur.defaultValue,blur.baseline,blur.maxValue()}) {
+                key[blur.ordinal()]=level;
+                material.setProfile(PipGlassProfile.fromValues(key,PipGlassProfile.DEFAULT));
+                RenderNode node=new RenderNode("fixture");
+                node.setPosition(0,0,w,h);
+                for(int i=0;i<2;i++) {
+                    material.draw(node.beginRecording(),g);
+                    node.endRecording();
+                    assertTrue(node.hasDisplayList());
+                }
+                verifyBlurLayers(material,g,level/100f);
             }
+            key[blur.ordinal()]=0;
+        }
+    }
+
+    private static void verifyBlurLayers(PipEdgeMaterial material,PipLensGeometry g,float gain) throws Exception {
+        var layers=PipEdgeMaterial.class.getDeclaredField("layers");
+        layers.setAccessible(true);
+        Object[] controls=(Object[])layers.get(material);
+        assertEquals(g.rects.length/4,controls.length);
+        for(int i=0;i<controls.length;i++) {
+            Object layer=controls[i];
+            assertNotNull(layer);
+            var sigma=layer.getClass().getDeclaredField("sigma");
+            var blur=layer.getClass().getDeclaredField("blur");
+            var node=layer.getClass().getDeclaredField("node");
+            sigma.setAccessible(true);blur.setAccessible(true);node.setAccessible(true);
+            int side=Math.min(g.rects[i*4+2],g.rects[i*4+3]);
+            assertEquals(PipBackdropBlur.sigma(side,gain),sigma.getFloat(layer),.0001f);
+            assertNotNull(blur.get(layer));
+            assertTrue(((RenderNode)node.get(layer)).hasDisplayList());
         }
     }
 

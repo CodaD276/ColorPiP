@@ -11,6 +11,10 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 
@@ -21,7 +25,14 @@ import java.util.Map;
  */
 public final class PrefsStore {
 
+    public static final int MAX_BACKUP_BYTES = 2 * 1024 * 1024;
+    public static final String LOOP_KEY = "loop";
     private final Context appContext;
+
+    public static SharedPreferences motion(Context context) {
+        return context.getSharedPreferences("colorpip_motion", Context.MODE_PRIVATE);
+    }
+
     private final SharedPreferences prefs;
     private final boolean worldReadable;
 
@@ -207,6 +218,12 @@ public final class PrefsStore {
     }
 
     private ImportResult commit(SharedPreferences.Editor editor, String key) {
+        synchronized (prefs) {
+            return commitLocked(editor, key);
+        }
+    }
+
+    private ImportResult commitLocked(SharedPreferences.Editor editor, String key) {
         Map<String, ?> previous = prefs.getAll();
         boolean success;
         try {
@@ -367,17 +384,42 @@ public final class PrefsStore {
         return result;
     }
 
-    public String exportToJsonString() {
+    public static final class BackupTooLarge extends IOException {}
+
+    /** The same byte budget applies to file input, in-memory import and export. */
+    public static String readDocument(InputStream input) throws IOException {
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            if (count > MAX_BACKUP_BYTES - data.size()) throw new BackupTooLarge();
+            data.write(buffer, 0, count);
+        }
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data.toByteArray())).toString();
+    }
+
+    public String exportDocument() throws IOException {
         try {
+            Map<String, Object> entries = PipBackup.exportable(prefs.getAll());
+            if (entries.size() > PipBackup.MAX_ENTRIES) throw new BackupTooLarge();
             JSONObject root = new JSONObject();
             root.put("schema", PipBackup.SCHEMA);
             root.put("versionCode", PipConstants.MODULE_VERSION_CODE);
             root.put("versionName", PipConstants.MODULE_VERSION_NAME);
-            root.put("entries", new JSONObject(PipBackup.exportable(prefs.getAll())));
-            return root.toString(2);
-        } catch (Throwable t) {
-            return null;
+            root.put("highlightLoop", motion(appContext).getBoolean(LOOP_KEY, true));
+            root.put("entries", new JSONObject(entries));
+            String json = root.toString(2);
+            if (json.getBytes(StandardCharsets.UTF_8).length > MAX_BACKUP_BYTES) throw new BackupTooLarge();
+            if (previewImport(json) == null) throw new IOException("Invalid export");
+            return json;
+        } catch (org.json.JSONException | RuntimeException invalid) {
+            throw new IOException(invalid);
         }
+    }
+
+    public String exportToJsonString() {
+        try { return exportDocument(); }
+        catch (IOException failure) { return null; }
     }
 
     public enum ImportResult {
@@ -410,7 +452,15 @@ public final class PrefsStore {
         private final Map<String, ?> previous;
         private final Map<String, Object> values;
 
-        ImportPreview(Map<String, ?> previous, Map<String, Object> values, int supplied, boolean complete) {
+        private final boolean previousLoop;
+        private final Boolean loop;
+
+        public boolean changesLoop() { return loop != null && loop != previousLoop; }
+
+        ImportPreview(Map<String, ?> previous, Map<String, Object> values, int supplied, boolean complete,
+                boolean previousLoop, Boolean loop) {
+            this.previousLoop = previousLoop;
+            this.loop = loop;
             this.previous = previous;
             this.values = values;
             this.complete = complete;
@@ -424,9 +474,10 @@ public final class PrefsStore {
     }
 
     public ImportPreview previewImport(String rawJson) {
-        if (rawJson == null) return null;
+        if (rawJson == null || rawJson.length() > MAX_BACKUP_BYTES
+                || rawJson.getBytes(StandardCharsets.UTF_8).length > MAX_BACKUP_BYTES) return null;
         try {
-            return PipBackup.parse(rawJson, new HashMap<>(prefs.getAll()));
+            return PipBackup.parse(rawJson, new HashMap<>(prefs.getAll()), motion(appContext).getBoolean(LOOP_KEY, true));
         } catch (IOException | RuntimeException invalid) {
             return null;
         }
@@ -437,12 +488,34 @@ public final class PrefsStore {
     }
 
     public ImportResult restore(ImportPreview preview) {
+        return restore(preview, true);
+    }
+
+    public ImportResult restore(ImportPreview preview, boolean includeMotion) {
         if (preview == null) return ImportResult.INVALID;
-        if (!preview.previous.equals(prefs.getAll())) return ImportResult.CHANGED;
-        SharedPreferences.Editor edit = prefs.edit().clear();
-        preview.values.forEach((key, value) -> put(edit, key, value));
-        ImportResult result = commit(edit, "diag_resync");
-        DiagLogBuffer.record("[Prefs]", "Import " + result + " (" + preview.supplied + " keys)");
-        return result;
+        synchronized (prefs) {
+            SharedPreferences options = motion(appContext);
+            boolean change = includeMotion && preview.changesLoop();
+            if (!preview.previous.equals(prefs.getAll())
+                    || (change && preview.previousLoop != options.getBoolean(LOOP_KEY, true))) return ImportResult.CHANGED;
+            SharedPreferences.Editor edit = prefs.edit().clear();
+            preview.values.forEach((key, value) -> put(edit, key, value));
+            // Commit the private preference first. A failed main write must not signal hooks.
+            Boolean old = change && options.contains(LOOP_KEY) ? preview.previousLoop : null;
+            ImportResult result = change && !writeLoop(options, preview.loop)
+                    ? ImportResult.WRITE_FAILED : commitLocked(edit, "diag_resync");
+            if (!result.saved() && change && !writeLoop(options, old)) return ImportResult.RESTORE_FAILED;
+            DiagLogBuffer.record("[Prefs]", "Import " + result + " (" + preview.supplied + " keys)");
+            return result;
+        }
+    }
+
+    private static boolean writeLoop(SharedPreferences options, Boolean value) {
+        try {
+            SharedPreferences.Editor edit = options.edit();
+            return (value == null ? edit.remove(LOOP_KEY) : edit.putBoolean(LOOP_KEY, value)).commit();
+        } catch (RuntimeException failure) {
+            return false;
+        }
     }
 }

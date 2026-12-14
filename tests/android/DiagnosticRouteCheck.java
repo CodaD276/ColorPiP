@@ -25,7 +25,7 @@ public class DiagnosticRouteCheck {
    b.putBoolean("alive",true);
    b.putInt("version_code",PipConstants.MODULE_VERSION_CODE);
    b.putString("version_name",PipConstants.MODULE_VERSION_NAME);
-   b.putBoolean("shell_supported",true); b.putBoolean("prefs_readable",true); b.putBoolean("g2_ready",true);
+   b.putBoolean("shell_supported",true); b.putString("shell_runtime", "PiP2"); b.putBoolean("prefs_readable",true); b.putBoolean("g2_ready",true);
    r.readSystemUi(true,b);
    h.renderDiagnostics(r);
    DiagnosticRoute route=field(h,"topologyContainer");

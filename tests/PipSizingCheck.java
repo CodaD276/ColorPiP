@@ -19,6 +19,10 @@ public final class PipSizingCheck {
                         percent / 100f, 3.5f, 42f, false);
                 check(size[0] >= priorW && size[0] <= 1138 && size[1] <= 2420);
                 check(Math.abs(size[1] - size[0] / aspect) < 2);
+                float remembered = PipSizing.fractionFor(size[0], size[1], 1272);
+                int[] restored = PipSizing.dimensions(1272, 2772, 1138, 2420, aspect,
+                        remembered, 3.5f, 42f, false);
+                check(Math.abs(restored[0] - size[0]) <= 1 && Math.abs(restored[1] - size[1]) <= 1);
                 priorW = size[0];
             }
         }

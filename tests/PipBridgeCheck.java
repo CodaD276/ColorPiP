@@ -27,7 +27,7 @@ public final class PipBridgeCheck {
         assert !pip.exit(a) && pip.owns(b);
         assert pip.exit(b);
         Object player = new Object(), session = new Object();
-        PipBridgeSession.Pause pause = new PipBridgeSession.Pause(a, player, session, 3);
+        PipBridgeSession.Pause pause = new PipBridgeSession.Pause(a, player, session, 3, "item");
         assert pause.session(session) && !pause.session(null) && !pause.session(b);
         assert pause.owns(a, player, 3);
         assert !pause.owns(b, player, 3) && !pause.owns(a, b, 3);

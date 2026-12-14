@@ -99,7 +99,13 @@ final class PipClose {
         Object bounds = callMethodZero(getFieldValue(controller, "mPipBoundsState"), "getBounds");
         if (!(leash instanceof SurfaceControl) || !(bounds instanceof Rect)
                 || !((SurfaceControl) leash).isValid() || ((Rect) bounds).isEmpty()) return false;
+        long sent = SystemClock.elapsedRealtimeNanos();
+        boolean hold = PipConstants.isBiliFamilyPackage(pinned);
+        String item;
         try {
+            item = hold ? PipWindow.itemToken(media) : null;
+            // A replacement between eligibility and dispatch must not receive Shell's default X either.
+            if (!sameMedia.getAsBoolean()) return true;
             media.getTransportControls().pause();
         } catch (RuntimeException gone) {
             Log.w(TAG, "Session disappeared during close", gone);
@@ -107,10 +113,11 @@ final class PipClose {
         }
         // Bilibili's lifecycle observer otherwise restarts even a paused player on resume.
         Object top = getFieldValue(info, "topActivity");
-        if (PipConstants.isBiliFamilyPackage(pinned) && top instanceof ComponentName) {
+        if (hold && top instanceof ComponentName && sameMedia.getAsBoolean()) {
             menu.getContext().sendBroadcast(new Intent(PipConstants.ACTION_PIP_CLOSED)
                     .setPackage(pinned).addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                     .putExtra("media_token", media.getSessionToken())
+                    .putExtra("item", item).putExtra("sent_ns", sent)
                     .putExtra("activity", ((ComponentName) top).getClassName())
                     .putExtra("time", SystemClock.uptimeMillis()));
         }

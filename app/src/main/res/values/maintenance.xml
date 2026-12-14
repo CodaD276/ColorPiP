@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cp_not_ready">Not ready</string>
+    <string name="cp_read_ok">Settings are readable.</string>
+    <string name="cp_read_fail">Settings are unavailable. System controls remain in use. Check permissions and sync again.</string>
+    <string name="cp_aspect_fallback">Aspect extension unavailable. System limits apply.</string>
+    <string name="cp_aspect_used">Aspect extension attached and called since startup.</string>
+    <string name="cp_aspect_ready">Aspect extension attached. No matching request yet.</string>
+    <string name="cp_menu_wait">Menu hooks attached. No menu display observed yet.</string>
+    <string name="cp_menu_used">A menu request has been observed since startup.</string>
+    <string name="cp_stock_expand">Custom full-screen action unavailable. Using the system button.</string>
+    <string name="cp_backup_note">Includes PiP settings, app profiles and highlight looping. Language and LSPosed scopes stay on this device.</string>
+    <string name="cp_loop_import">Highlight looping will also be restored.</string>
+    <string name="cp_backup_limit">Backup exceeds 2 MiB or 32,768 entries. Reduce saved profiles first.</string>
+    <string name="cp_read_error">Unable to read this backup. Check the file and access permissions.</string>
+    <string name="cp_keep_loop">Restore and keep current highlight mode</string>
+</resources>

@@ -58,7 +58,6 @@ import com.local.colorpip.core.PipConstants;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.File;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -73,7 +72,6 @@ import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -165,9 +163,8 @@ public final class NativePipBridgeHook {
     private static final ThreadLocal<Boolean> ALLOW_PIP_PAUSE = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> IN_VIEWPORT_FIT = new ThreadLocal<>();
 
-    private static XSharedPreferences prefs;
     private static String targetPkg = "";
-    private static volatile PipConfig config = PipConfig.defaults();
+    private static volatile PipConfig config = PipConfig.UNAVAILABLE;
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
     private static final AtomicBoolean CONFIG_RECEIVER_REGISTERED = new AtomicBoolean(false);
 
@@ -180,9 +177,13 @@ public final class NativePipBridgeHook {
     private static volatile boolean wasPlayingBeforePip;
     private static volatile boolean userPausedInPip;
     private static volatile PipBridgeSession.Pause closedPlayback;
+    private static volatile PipBridgeSession.Pause blockedResume;
     private static final PipBridgeMedia MEDIA = new PipBridgeMedia();
     private static volatile boolean playbackCompletedInPip;
     private static volatile long playbackGeneration;
+    // Monotonic on both sides of the SystemUI/app boundary, also for reused sessions without IDs.
+    private static volatile long playbackChangedNs;
+    private static long lastCloseNs;
     private static volatile long lastPlaybackError = -1;
     private static final class SubtitleStyle {
         float size, appliedSize = -1;
@@ -207,6 +208,7 @@ public final class NativePipBridgeHook {
     // IjkMediaPlayer & Framework guard state
     private static volatile WeakReference<Object> activeIjkRef = new WeakReference<>(null);
     private static volatile WeakReference<Surface> activeIjkSurfaceRef = new WeakReference<>(null);
+    private static final WeakHashMap<Surface, WeakReference<Object>> outputPlayers = new WeakHashMap<>();
     private static volatile int lastIjkVideoWidth;
     private static volatile int lastIjkVideoHeight;
     private static volatile boolean ijkPlaying;
@@ -222,6 +224,7 @@ public final class NativePipBridgeHook {
     private static volatile long activeChronosPtr;
     private static volatile ChronosFrame lastOriginalConfigFrame;
     private static volatile ChronosFrame lastOriginalFilterFrame;
+    private static volatile ChronosFrame lastStoryRectFrame;
     private static volatile double prePipDanmakuBaseScale = -1.0;
     private static volatile ChronosFrame lastPrePipSubtitleConfigFrame;
     private static volatile ChronosFrame lastPrePipSafeAreaFrame;
@@ -293,7 +296,7 @@ public final class NativePipBridgeHook {
         @Override
         public void run() {
             Activity act = activePlayerActivityRef.get();
-            if (act != null && !act.isInPictureInPictureMode() && isPlaybackActive(act)) {
+            if (act != null && !act.isInPictureInPictureMode()) {
                 syncAutoPipParams(act, true);
             }
         }
@@ -377,12 +380,6 @@ public final class NativePipBridgeHook {
             return;
         }
         targetPkg = lpparam.packageName;
-        prefs = new XSharedPreferences(PipConstants.MODULE_PACKAGE, PipConstants.PREFS_NAME);
-        File pf = prefs.getFile();
-        if (pf == null || !pf.canRead()) {
-            INSTALLED.set(false);
-            return;
-        }
         reloadConfig();
         boolean bili = PipConstants.isBiliFamilyPackage(targetPkg);
         if (!bili && !config.fallbackNativePip) return;
@@ -419,15 +416,15 @@ public final class NativePipBridgeHook {
     }
 
     private static void reloadConfig() {
-        try {
-            if (prefs != null) {
-                File f = prefs.getFile();
-                if (f != null && f.canRead()) {
-                    prefs.reload();
-                    config = PipConfig.resolve(prefs, targetPkg);
-                }
-            }
-        } catch (Throwable ignored) {}
+        boolean wasEnabled = bridgeEnabled();
+        config = HookPreferences.read(targetPkg);
+        // Reads from the activity or decoder can fail before the next settings broadcast.
+        if (wasEnabled && !bridgeEnabled()) {
+            if (Looper.myLooper() == Looper.getMainLooper()) onConfigChanged(config);
+            else MAIN_HANDLER.post(() -> {
+                if (!bridgeEnabled()) onConfigChanged(config);
+            });
+        }
     }
 
     private static boolean bridgeInstalled;
@@ -522,30 +519,39 @@ public final class NativePipBridgeHook {
                     }
                 }
             };
-            if (Build.VERSION.SDK_INT >= 33 && PipConstants.isBiliFamilyPackage(targetPkg)) {
+            if (PipConstants.isBiliFamilyPackage(targetPkg)) {
                 IntentFilter pipEvents = new IntentFilter(PipConstants.ACTION_PIP_ENTRY_COMMITTED);
                 pipEvents.addAction(PipConstants.ACTION_PIP_CLOSED);
                 appCtx.registerReceiver(new BroadcastReceiver() {
                     @Override public void onReceive(Context context, Intent event) {
                         Activity act = activePlayerActivityRef.get();
                         long sent = event.getLongExtra("time", 0L);
-                        if (!bridgeEnabled() || act == null || SystemClock.uptimeMillis() - sent > 800
+                        long age = SystemClock.uptimeMillis() - sent;
+                        if (!bridgeEnabled() || act == null || age < 0 || age > 800
                                 || !act.getComponentName().getClassName().equals(event.getStringExtra("activity"))) return;
                         if (PipConstants.ACTION_PIP_CLOSED.equals(event.getAction())) {
                             Object player = activeIjkRef.get();
+                            long generation = playbackGeneration;
+                            long issued = event.getLongExtra("sent_ns", 0);
+                            long elapsedNs = SystemClock.elapsedRealtimeNanos() - issued;
                             if (player == null || !PIP.owns(act) || !act.isInPictureInPictureMode()
-                                    || sent < lastPipEnteredUptimeMs) return;
+                                    || issued <= lastCloseNs || issued <= playbackChangedNs
+                                    || elapsedNs < 0 || elapsedNs > 800_000_000L || sent < lastPipEnteredUptimeMs) return;
                             MediaSession session = MEDIA.match(event.getParcelableExtra("media_token"));
                             if (session == null) return;
-                            closedPlayback = new PipBridgeSession.Pause(act, player, session, playbackGeneration);
+                            String item = PipWindow.itemToken(session.getController());
+                            if (!item.equals(event.getStringExtra("item")) || generation != playbackGeneration
+                                    || player != activeIjkRef.get()) return;
+                            lastCloseNs = issued;
+                            closedPlayback = new PipBridgeSession.Pause(act, player, session, generation, item);
                             android.util.Log.i("ColorPiPClose", "Bilibili pause held for this player");
                             if (!userPausedInPip && isIjkPlaying()) ijkPause();
                         } else if (!PIP.active() && !act.isInPictureInPictureMode()) {
                             prepareVideoEntry(act);
                         }
                     }
-                }, pipEvents,
-                        "android.permission.STATUS_BAR", MAIN_HANDLER, Context.RECEIVER_EXPORTED);
+                }, pipEvents, "android.permission.STATUS_BAR", MAIN_HANDLER,
+                        Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_EXPORTED : 0);
             }
             PipDisplay.register(appCtx, receiver, false);
         } catch (Throwable t) {
@@ -596,6 +602,9 @@ public final class NativePipBridgeHook {
         View video = findLargestVideoView(act.findViewById(android.R.id.content));
         if (video == null || !video.isShown() || video.getWidth() <= 1 || video.getHeight() <= 1
                 || !video.getGlobalVisibleRect(new Rect())) return false;
+        // A recommended video may have bound and started before its page was visible.
+        // Resolve ownership before asking the previous, possibly paused, decoder.
+        if (selectVisiblePlayer(act, video)) return ijkPlaying;
         if (activeIjkRef.get() != null) return isIjkPlaying();
         return video instanceof SurfaceView
                 ? AppPipHook.hasRecentFrameOn(((SurfaceView)video).getHolder().getSurface(), 1500L)
@@ -704,8 +713,80 @@ public final class NativePipBridgeHook {
     }
 
     private static boolean isActiveIjk(Object player) {
-        Object active = activeIjkRef.get();
-        return active == null || player == null || active == player;
+        return player != null && activeIjkRef.get() == player;
+    }
+
+    private static void newPlayback() {
+        playbackChangedNs = SystemClock.elapsedRealtimeNanos();
+        playbackGeneration++;
+        blockedResume = closedPlayback = null;
+        cancelResumeCheck();
+        userPausedInPip = false;
+        playbackCompletedInPip = false;
+        lastIjkVideoWidth = lastIjkVideoHeight = 0;
+    }
+
+    // Surface callbacks can precede the first start and can arrive on a decoder thread.
+    // Only the owner page can promote another player. Never walk the view tree on a decoder thread.
+    private static void selectVisiblePlayer() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            MAIN_HANDLER.post(NativePipBridgeHook::selectVisiblePlayer);
+            return;
+        }
+        Activity act = activePlayerActivityRef.get();
+        if (act == null || act.isDestroyed()) return;
+        View video = findLargestVideoView(act.findViewById(android.R.id.content));
+        if (video != null && video.isShown() && video.getGlobalVisibleRect(new Rect())
+                && selectVisiblePlayer(act, video) && !PIP.active() && !act.isInPictureInPictureMode()) {
+            // A decoder-thread start returns before this main-thread promotion.
+            syncAutoPipParamsDeferred(ijkPlaying);
+        }
+    }
+
+    private static boolean selectVisiblePlayer(Activity act, View video) {
+        if (!(video instanceof SurfaceView) || video.getWidth() <= 1 || video.getHeight() <= 1
+                || act != activePlayerActivityRef.get()
+                || (PIP.active() && !PIP.owns(act))) return false;
+        Surface visible = ((SurfaceView)video).getHolder().getSurface();
+        if (visible == null || !visible.isValid()) return false;
+        Object player;
+        synchronized (outputPlayers) {
+            WeakReference<Object> ref = outputPlayers.get(visible);
+            player = ref == null ? null : ref.get();
+        }
+        if (player == null || isActiveIjk(player)) return false;
+        useOutput(player, visible);
+        if (isIjkPlaying()) lastPlayingUptimeMs = SystemClock.uptimeMillis();
+        return true;
+    }
+
+    private static void useOutput(Object player, Surface surface) {
+        boolean changed = !isActiveIjk(player);
+        if (changed) {
+            newPlayback();
+            activeIjkRef = new WeakReference<>(player);
+            ijkPlaying = false;
+        }
+        activeIjkSurfaceRef = new WeakReference<>(surface);
+        PipGlassSession.surfaceChanged(player, surface);
+        if (PIP.active()) {
+            if (changed) syncMediaSessionState();
+            AppPipHook.applyExternalVideoSurfaceVote(surface, getIjkFps(), true, "IjkMediaPlayer");
+        }
+    }
+
+    private static void bindOutput(Object player, Surface surface) {
+        synchronized (outputPlayers) {
+            outputPlayers.values().removeIf(ref -> ref.get() == player);
+            if (surface != null) outputPlayers.put(surface, new WeakReference<>(player));
+        }
+        if (surface == null) {
+            if (isActiveIjk(player) && !PIP.active()) activeIjkSurfaceRef = new WeakReference<>(null);
+        } else if (isActiveIjk(player) || (!PIP.active() && activeIjkSurfaceRef.get() == null)) {
+            useOutput(player, surface);
+        } else {
+            selectVisiblePlayer();
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -722,31 +803,57 @@ public final class NativePipBridgeHook {
         return true;
     }
 
+    private static boolean samePausedItem(PipBridgeSession.Pause pause, MediaSession session) {
+        return session != null && samePausedItem(pause, session, session.getController().getPlaybackState());
+    }
+
+    private static boolean samePausedItem(PipBridgeSession.Pause pause, MediaSession session, PlaybackState state) {
+        return pause.session(session) && bridgeEnabled()
+                && pause.owns(activePlayerActivityRef.get(), activeIjkRef.get(), playbackGeneration)
+                && pause.item.equals(PipWindow.itemToken(state, session.getController().getMetadata()));
+    }
+
     private static XC_MethodHook playerStartHook(boolean updateFrameRate) {
         return new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 Activity act = activePlayerActivityRef.get();
                 PipBridgeSession.Pause closed = closedPlayback;
-                if (closed != null && closed.owns(act, param.thisObject, playbackGeneration)
-                        && bridgeEnabled() && suppressPlayerCall(param)) {
+                if (closed != null && closed.owns(act, param.thisObject, playbackGeneration) && bridgeEnabled()) {
+                    MediaSession session = MEDIA.soleApp();
+                    if (hasMultipleAppSessions() || (session != null && (!closed.session(session)
+                            || !closed.item.equals(PipWindow.itemToken(session.getController()))))) {
+                        closedPlayback = null;
+                        return;
+                    }
+                    if (!suppressPlayerCall(param)) return;
                     param.setObjectExtra("skipStart", Boolean.TRUE);
                     android.util.Log.i("ColorPiPClose", "Skipped automatic player restart");
-                    // Keep the app's own play icon and MediaSession consistent with the decoder.
                     MAIN_HANDLER.post(() -> {
                         if (closedPlayback != closed) return;
-                        MediaSession session = MEDIA.soleApp();
-                        if (closed.session(session)) session.getController().getTransportControls().pause();
+                        MediaSession current = MEDIA.soleApp();
+                        if (samePausedItem(closed, current)) current.getController().getTransportControls().pause();
                     });
                     return;
                 }
-                if (!PIP.active() || !playbackCompletedInPip || param.thisObject != activeIjkRef.get()
-                        || act == null || !act.isInPictureInPictureMode()
-                        || !PipConstants.BILI_PACKAGE.equals(targetPkg) || !biliStopsAfterItem(act)) return;
-                // Bilibili's Activity lifecycle observer starts the completed item again on unlock.
-                // Inspect the call origin only for a completed item. Manual replay uses a separate call path.
+                if ((!userPausedInPip && !playbackCompletedInPip) || !PIP.owns(act)
+                        || !isActiveIjk(param.thisObject) || !act.isInPictureInPictureMode()
+                        || !PipConstants.BILI_PACKAGE.equals(targetPkg) || !bridgeEnabled()
+                        || (!userPausedInPip && !biliStopsAfterItem(act))) return;
+                // On unlock Bilibili can restart the paused or completed item from its lifecycle
+                // observer. Explicit play and a new source both clear the pause independently.
                 for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
                     if ("android.app.Activity".equals(frame.getClassName()) && "performResume".equals(frame.getMethodName())) {
-                        if (suppressPlayerCall(param)) param.setObjectExtra("skipStart", Boolean.TRUE);
+                        if (!suppressPlayerCall(param)) return;
+                        param.setObjectExtra("skipStart", Boolean.TRUE);
+                        MediaSession session = userPausedInPip ? MEDIA.soleApp() : null;
+                        blockedResume = session == null ? null : new PipBridgeSession.Pause(
+                                act, param.thisObject, session, playbackGeneration, PipWindow.itemToken(session.getController()));
+                        // Some clients publish PLAYING before start(), others after it.
+                        if (session != null) {
+                            PlaybackState state = session.getController().getPlaybackState();
+                            PlaybackState fixed = pausedOnResume(session, state);
+                            if (fixed != state) session.setPlaybackState(fixed);
+                        }
                         return;
                     }
                 }
@@ -754,9 +861,18 @@ public final class NativePipBridgeHook {
 
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (Boolean.TRUE.equals(param.getObjectExtra("skipStart")) || param.getThrowable() != null) return;
-                activeIjkRef = new WeakReference<>(param.thisObject);
+                if (!isActiveIjk(param.thisObject)) {
+                    if (PIP.active() || activeIjkSurfaceRef.get() != null) {
+                        selectVisiblePlayer();
+                        if (!isActiveIjk(param.thisObject)) return;
+                    } else {
+                        newPlayback();
+                        activeIjkRef = new WeakReference<>(param.thisObject);
+                    }
+                }
                 ijkPlaying = true;
                 lastPlayingUptimeMs = SystemClock.uptimeMillis();
+                blockedResume = null;
                 userPausedInPip = false;
                 playbackCompletedInPip = false;
                 if (PIP.active()) {
@@ -779,55 +895,68 @@ public final class NativePipBridgeHook {
                 }
             }
         };
+        XC_MethodHook pauseStop = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (!isActiveIjk(param.thisObject) || !config.audioFocusGuard
+                        || PipBridgeAudio.forwardingLoss() || hasMultipleAppSessions()) return;
+                if (shouldSuppressAutoPause() && suppressPlayerCall(param)) {
+                    param.setObjectExtra("blocked", true);
+                    if (!loggedAutoPauseGuard) {
+                        loggedAutoPauseGuard = true;
+                        XposedBridge.log(TAG + "Suppressed auto-pause while in native PiP");
+                    }
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (!isActiveIjk(param.thisObject) || param.getThrowable() != null
+                        || Boolean.TRUE.equals(param.getObjectExtra("blocked"))) return;
+                ijkPlaying = false;
+                if (PIP.active()) {
+                    cancelResumeCheck();
+                    syncMediaSessionState();
+                } else {
+                    syncAutoPipParamsDeferred(false);
+                }
+            }
+        };
+        XC_MethodHook output = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args.length == 1 && param.args[0] == null
+                        && isActiveIjk(param.thisObject) && shouldSuppressAutoPause()
+                        && suppressPlayerCall(param)) {
+                    param.setObjectExtra("blocked", true);
+                    if (!loggedSurfaceDetachSuppress) {
+                        loggedSurfaceDetachSuppress = true;
+                        XposedBridge.log(TAG + "Prevented null Surface detach during native PiP");
+                    }
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (param.getThrowable() != null || Boolean.TRUE.equals(param.getObjectExtra("blocked"))
+                        || param.args.length != 1) return;
+                Object value = param.args[0];
+                if (value instanceof SurfaceHolder) value = ((SurfaceHolder)value).getSurface();
+                if (value == null || (value instanceof Surface && ((Surface)value).isValid()))
+                    bindOutput(param.thisObject, (Surface)value);
+            }
+        };
+        XC_MethodHook release = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                bindOutput(param.thisObject, null);
+                if (!isActiveIjk(param.thisObject)) return;
+                ijkPlaying = false;
+                activeIjkRef = new WeakReference<>(null);
+                activeIjkSurfaceRef = new WeakReference<>(null);
+                if (PIP.active()) syncMediaSessionState();
+                else syncAutoPipParamsDeferred(false);
+            }
+        };
         Class<?> ijkCls = XposedHelpers.findClassIfExists("tv.danmaku.ijk.media.player.IjkMediaPlayer", cl);
         if (ijkCls != null) {
             try {
                 XposedHelpers.findAndHookMethod(ijkCls, "start", playerStartHook(true));
-            } catch (Throwable ignored) {}
-
-            try {
-                XposedHelpers.findAndHookMethod(ijkCls, "pause", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()) {
-                            param.setResult(null);
-                            if (!loggedAutoPauseGuard) {
-                                loggedAutoPauseGuard = true;
-                                XposedBridge.log(TAG + "Suppressed auto-pause while in native PiP");
-                            }
-                        }
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()) {
-                            return;
-                        }
-                        if (param.thisObject == activeIjkRef.get()) {
-                            ijkPlaying = false;
-                            if (PIP.active()) {
-                                syncMediaSessionState();
-                            } else {
-                                syncAutoPipParamsDeferred(false);
-                            }
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-
-            try {
-                XposedHelpers.findAndHookMethod(ijkCls, "stop", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()) {
-                            param.setResult(null);
-                            if (!loggedAutoPauseGuard) {
-                                loggedAutoPauseGuard = true;
-                                XposedBridge.log(TAG + "Suppressed IjkMediaPlayer.stop while in native PiP");
-                            }
-                        }
-                    }
-                });
             } catch (Throwable ignored) {}
 
             try {
@@ -857,68 +986,10 @@ public final class NativePipBridgeHook {
             } catch (Throwable ignored) {}
 
             try {
-                XposedHelpers.findAndHookMethod(ijkCls, "setSurface", Surface.class, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()
-                                && param.args != null && param.args.length > 0 && param.args[0] == null) {
-                            param.setResult(null);
-                            if (!loggedSurfaceDetachSuppress) {
-                                loggedSurfaceDetachSuppress = true;
-                                XposedBridge.log(TAG + "Prevented null Surface detach during HDR/native PiP");
-                            }
-                        }
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        Surface s = (param.args != null && param.args.length > 0 && param.args[0] instanceof Surface)
-                                ? (Surface) param.args[0] : null;
-                        if (s != null && s.isValid()) {
-                            activeIjkRef = new WeakReference<>(param.thisObject);
-                            activeIjkSurfaceRef = new WeakReference<>(s);
-                            PipGlassSession.surfaceChanged(param.thisObject, s);
-                            if (PIP.active()) {
-                                AppPipHook.applyExternalVideoSurfaceVote(s, getIjkFps(), true, "IjkMediaPlayer");
-                            }
-                        } else if (s == null && param.thisObject == activeIjkRef.get() && !PIP.active()) {
-                            activeIjkSurfaceRef = new WeakReference<>(null);
-                        }
-                    }
-                });
+                XposedHelpers.findAndHookMethod(ijkCls, "setSurface", Surface.class, output);
             } catch (Throwable ignored) {}
-
             try {
-                XposedHelpers.findAndHookMethod(ijkCls, "setDisplay", SurfaceHolder.class, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()
-                                && param.args != null && param.args.length > 0 && param.args[0] == null) {
-                            param.setResult(null);
-                            if (!loggedSurfaceDetachSuppress) {
-                                loggedSurfaceDetachSuppress = true;
-                                XposedBridge.log(TAG + "Prevented null SurfaceHolder detach during HDR/native PiP");
-                            }
-                        }
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        SurfaceHolder h = (param.args != null && param.args.length > 0 && param.args[0] instanceof SurfaceHolder)
-                                ? (SurfaceHolder) param.args[0] : null;
-                        Surface s = (h != null) ? h.getSurface() : null;
-                        if (s != null && s.isValid()) {
-                            activeIjkRef = new WeakReference<>(param.thisObject);
-                            activeIjkSurfaceRef = new WeakReference<>(s);
-                            PipGlassSession.surfaceChanged(param.thisObject, s);
-                            if (PIP.active()) {
-                                AppPipHook.applyExternalVideoSurfaceVote(s, getIjkFps(), true, "IjkMediaPlayer");
-                            }
-                        } else if (s == null && param.thisObject == activeIjkRef.get() && !PIP.active()) {
-                            activeIjkSurfaceRef = new WeakReference<>(null);
-                        }
-                    }
-                });
+                XposedHelpers.findAndHookMethod(ijkCls, "setDisplay", SurfaceHolder.class, output);
             } catch (Throwable ignored) {}
 
             try {
@@ -941,46 +1012,9 @@ public final class NativePipBridgeHook {
                             }
                         });
             } catch (Throwable ignored) {}
-
-            try {
-                XposedHelpers.findAndHookMethod(ijkCls, "release", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.thisObject == activeIjkRef.get()) {
-                            ijkPlaying = false;
-                            activeIjkRef = new WeakReference<>(null);
-                            activeIjkSurfaceRef = new WeakReference<>(null);
-                            syncAutoPipParamsDeferred(false);
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
         }
 
-        Class<?> ijkProxyCls = XposedHelpers.findClassIfExists(
-                "tv.danmaku.ijk.media.player.IIjkMediaPlayer$Stub$Proxy", cl);
-        if (ijkProxyCls != null) {
-            XC_MethodHook proxyPauseStopGuard = new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (shouldSuppressAutoPause()) {
-                        param.setResult(null);
-                        if (!loggedAutoPauseGuard) {
-                            loggedAutoPauseGuard = true;
-                            XposedBridge.log(TAG + "Suppressed async IIjkMediaPlayer."
-                                    + param.method.getName() + " while in native PiP");
-                        }
-                    }
-                }
-            };
-            try {
-                XposedHelpers.findAndHookMethod(ijkProxyCls, "pause", proxyPauseStopGuard);
-            } catch (Throwable ignored) {}
-            try {
-                XposedHelpers.findAndHookMethod(ijkProxyCls, "stop", proxyPauseStopGuard);
-            } catch (Throwable ignored) {}
-        }
-
+        // A Binder proxy does not identify the decoder. Only guard the player we can prove owns PiP.
         Class<?> biliIjkCls = XposedHelpers.findClassIfExists("com.bilibili.ijk.player.IJKMediaPlayer", cl);
         if (biliIjkCls != null) {
             XC_MethodHook biliStartHook = playerStartHook(false);
@@ -990,103 +1024,44 @@ public final class NativePipBridgeHook {
             try {
                 XposedBridge.hookAllMethods(biliIjkCls, "native_start", biliStartHook);
             } catch (Throwable ignored) {}
-            try {
-                XposedBridge.hookAllMethods(biliIjkCls, "pause", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()) {
-                            param.setResult(null);
-                            if (!loggedAutoPauseGuard) {
-                                loggedAutoPauseGuard = true;
-                                XposedBridge.log(TAG + "Suppressed auto-pause while in native PiP");
-                            }
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-            try {
-                XposedBridge.hookAllMethods(biliIjkCls, "native_pause", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()) {
-                            param.setResult(0L);
-                            if (!loggedAutoPauseGuard) {
-                                loggedAutoPauseGuard = true;
-                                XposedBridge.log(TAG + "Suppressed IJKMediaPlayer.native_pause while in native PiP");
-                            }
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-            try {
-                XposedBridge.hookAllMethods(biliIjkCls, "stop", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()) {
-                            param.setResult(null);
-                            if (!loggedAutoPauseGuard) {
-                                loggedAutoPauseGuard = true;
-                                XposedBridge.log(TAG + "Suppressed IJKMediaPlayer.stop while in native PiP");
-                            }
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-            try {
-                XposedBridge.hookAllMethods(biliIjkCls, "native_stop", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()) {
-                            param.setResult(0L);
-                            if (!loggedAutoPauseGuard) {
-                                loggedAutoPauseGuard = true;
-                                XposedBridge.log(TAG + "Suppressed IJKMediaPlayer.native_stop while in native PiP");
-                            }
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
+            XposedBridge.hookAllMethods(biliIjkCls, "native_pause", pauseStop);
+            XposedBridge.hookAllMethods(biliIjkCls, "native_stop", pauseStop);
             try {
                 XposedBridge.hookAllMethods(biliIjkCls, "setAudioOnly", audioOnlyGuard);
             } catch (Throwable ignored) {}
             try {
                 XposedBridge.hookAllMethods(biliIjkCls, "native_set_audio_only", audioOnlyGuard);
             } catch (Throwable ignored) {}
-            try {
-                XposedBridge.hookAllMethods(biliIjkCls, "native_set_native_window", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isActiveIjk(param.thisObject) && shouldSuppressAutoPause()
-                                && param.args != null && param.args.length > 0 && param.args[0] == null) {
-                            param.setResult(0L);
-                            if (!loggedSurfaceDetachSuppress) {
-                                loggedSurfaceDetachSuppress = true;
-                                XposedBridge.log(TAG + "Prevented null native window detach during HDR/native PiP");
-                            }
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-            try {
-                XposedBridge.hookAllMethods(biliIjkCls, "native_clear_video_frame", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (PIP.active()) {
-                            param.setResult(0L);
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-            try {
-                XposedBridge.hookAllMethods(biliIjkCls, "clearVideoFrame", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (PIP.active()) {
-                            param.setResult(null);
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
+            XposedBridge.hookAllMethods(biliIjkCls, "native_set_native_window", output);
+            XC_MethodHook clear = new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (PIP.active() && isActiveIjk(param.thisObject)) suppressPlayerCall(param);
+                }
+            };
+            XposedBridge.hookAllMethods(biliIjkCls, "native_clear_video_frame", clear);
+            XposedBridge.hookAllMethods(biliIjkCls, "clearVideoFrame", clear);
+        }
+
+        XC_MethodHook source = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (!isActiveIjk(param.thisObject)) return;
+                newPlayback();
+                if (PIP.active()) {
+                    long generation = playbackGeneration;
+                    Object entry = PIP.token();
+                    MAIN_HANDLER.post(() -> {
+                        if (PIP.current(entry) && generation == playbackGeneration) syncMediaSessionState();
+                    });
+                }
+            }
+        };
+        for (Class<?> playerClass : new Class<?>[]{ijkCls, biliIjkCls}) {
+            if (playerClass == null) continue;
+            XposedBridge.hookAllMethods(playerClass, "pause", pauseStop);
+            XposedBridge.hookAllMethods(playerClass, "stop", pauseStop);
+            XposedBridge.hookAllMethods(playerClass, "release", release);
+            for (String name : new String[]{"setDataSource", "prepareAsync", "reset"})
+                XposedBridge.hookAllMethods(playerClass, name, source);
         }
 
         Class<?> absPlayerCls = XposedHelpers.findClassIfExists(
@@ -1102,7 +1077,7 @@ public final class NativePipBridgeHook {
                         if (param.args[0] instanceof Integer && param.args[1] instanceof Integer) {
                             int w = (Integer) param.args[0];
                             int h = (Integer) param.args[1];
-                            if (w > 0 && h > 0) {
+                            if (w > 0 && h > 0 && isActiveIjk(param.thisObject)) {
                                 lastIjkVideoWidth = w;
                                 lastIjkVideoHeight = h;
                                 final Activity act = activePlayerActivityRef.get();
@@ -1123,29 +1098,6 @@ public final class NativePipBridgeHook {
                     }
                 });
             } catch (Throwable ignored) {}
-            XC_MethodHook newPlayback = new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.thisObject == activeIjkRef.get()) {
-                        closedPlayback = null;
-                        playbackGeneration++;
-                        cancelResumeCheck();
-                        playbackCompletedInPip = false;
-                        if (PIP.active()) {
-                            long generation = playbackGeneration;
-                            Object entry = PIP.token();
-                            MAIN_HANDLER.post(() -> {
-                                if (PIP.current(entry) && generation == playbackGeneration) syncMediaSessionState();
-                            });
-                        }
-                    }
-                }
-            };
-            for (Class<?> playerClass : new Class<?>[]{ijkCls, biliIjkCls}) {
-                if (playerClass == null) continue;
-                for (String name : new String[]{"setDataSource", "prepareAsync", "reset"}) {
-                    XposedBridge.hookAllMethods(playerClass, name, newPlayback);
-                }
-            }
             XposedBridge.hookAllMethods(absPlayerCls, "notifyOnError", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (param.thisObject == activeIjkRef.get()) lastPlaybackError = playbackGeneration;
@@ -1409,12 +1361,17 @@ public final class NativePipBridgeHook {
         if (!PipConstants.BILI_PACKAGE.equals(targetPkg) || activity == null
                 || duration <= 0 || end < duration - 1200L || lastPlaybackError == generation
                 || !isNonLoopingPlayer(player) || !biliStopsAfterItem(activity)) return;
+        MediaSession session = MEDIA.soleApp();
+        if (hasMultipleAppSessions()) return;
+        String item = session == null ? null : PipWindow.itemToken(session.getController());
         // Give the player's own completion listener an opportunity to start the next item.
         MAIN_HANDLER.postDelayed(() -> {
             reloadConfig();
             if (PIP.active() && config.globalEnabled && config.closeOnCompletion && playbackCompletedInPip
                     && player == activeIjkRef.get() && activePlayerActivityRef.get() == activity
                     && entry == lastPipEnteredUptimeMs && generation == playbackGeneration
+                    && session == MEDIA.soleApp() && !hasMultipleAppSessions()
+                    && (session == null || item.equals(PipWindow.itemToken(session.getController())))
                     && biliStopsAfterItem(activity) && lastPlaybackError != generation && !ijkPlaying && !isIjkPlaying()
                     && getIjkDuration() == duration && getIjkPosition() >= duration - 1200L
                     && activity.isInPictureInPictureMode() && !activity.isFinishing()) {
@@ -1529,7 +1486,7 @@ public final class NativePipBridgeHook {
                             @Override protected void beforeHookedMethod(MethodHookParam param) {
                                 if (param.thisObject == MEDIA.soleApp()
                                         && param.args[0] instanceof PlaybackState) {
-                                    param.args[0] = correctStaleBiliPause((PlaybackState) param.args[0]);
+                                    param.args[0] = correctBiliPlaybackState((PlaybackState) param.args[0]);
                                 }
                             }
                         });
@@ -1611,6 +1568,14 @@ public final class NativePipBridgeHook {
                     PipBridgeSession.Pause held = closedPlayback;
                     if (held != null && held.session(MEDIA.soleApp())) closedPlayback = null;
                     if (PIP.active()) {
+                        // The app can finish resuming after an asynchronously posted pause.
+                        // Reconcile once on its own callback thread, immediately before play.
+                        PipBridgeSession.Pause blocked = blockedResume;
+                        blockedResume = null;
+                        if (blocked != null && userPausedInPip && blocked.page(PIP.owner())
+                                && samePausedItem(blocked, MEDIA.soleApp())) {
+                            ((MediaSession.Callback) param.thisObject).onPause();
+                        }
                         if (PipConstants.BILI_PACKAGE.equals(targetPkg) && playbackCompletedInPip && isPlaybackNearEnd()) {
                             // The native transport accepts a seek after completion but can ignore a plain play.
                             // Dispatch it through the same callback as a user seek so the app resets its timeline.
@@ -1766,6 +1731,7 @@ public final class NativePipBridgeHook {
 
     private static void exitBridgePipState(Activity act, boolean pauseIfPlaying, boolean resyncAutoPip) {
         if (!PIP.exit(act)) return;
+        blockedResume = null;
         // The underlay can receive STOP after the owner is already fullscreen.
         // Let its own stop/focus callbacks finish the suppressed lifecycle pair.
         cancelResumeCheck();
@@ -2363,7 +2329,8 @@ public final class NativePipBridgeHook {
                         if (PIP.active() && !act.isInPictureInPictureMode()) {
                             exitBridgePipState(act, false, false);
                         }
-                        syncAutoPipParamsDeferred(isPlaybackActive(act));
+                        // Check the visible output after layout, not the old decoder at resume.
+                        syncAutoPipParamsDeferred(true);
                     }
                 }
             });
@@ -2406,7 +2373,7 @@ public final class NativePipBridgeHook {
                         watchListenMode(act);
                         updateListenMode();
                         activePlayerActivityRef = new WeakReference<>(act);
-                        syncAutoPipParamsDeferred(isPlaybackActive(act));
+                        syncAutoPipParamsDeferred(true);
                     }
                 }
             });
@@ -2441,7 +2408,7 @@ public final class NativePipBridgeHook {
                     if (!cfg.globalEnabled || !cfg.fallbackNativePip) {
                         return;
                     }
-                    if (!act.isInPictureInPictureMode() && isPlaybackActive(act)) {
+                    if (!act.isInPictureInPictureMode()) {
                         tryEnterNativePip(act);
                     }
                 }
@@ -2471,6 +2438,7 @@ public final class NativePipBridgeHook {
                 Activity previous = PIP.owner();
                 if (previous != null) exitBridgePipState(previous, false, false);
                 activePlayerActivityRef = new WeakReference<>(act);
+                selectVisiblePlayer();
                 lastPipEnteredUptimeMs = SystemClock.uptimeMillis();
                 queryUserDanmakuVisible(act);
                 PIP.enter(act);
@@ -2656,8 +2624,11 @@ public final class NativePipBridgeHook {
             vh = lastIjkVideoHeight;
         }
         if (vw <= 0 || vh <= 0) {
-            vw = AppPipHook.getLastVideoWidth();
-            vh = AppPipHook.getLastVideoHeight();
+            Rational video = AppPipHook.lastVideoRatio();
+            if (video != null) {
+                vw = video.getNumerator();
+                vh = video.getDenominator();
+            }
         }
         boolean measured = vw > 0 && vh > 0;
         if (!measured) {
@@ -2666,7 +2637,8 @@ public final class NativePipBridgeHook {
             Activity act = activePlayerActivityRef.get();
             if (entryVideo != null || PIP.owns(act)) {
                 Rational previous = submittedFor(act);
-                if (previous != null) return previous;
+                if (previous != null) return PipAspect.measured(previous.getNumerator(),
+                        previous.getDenominator(), config.globalEnabled && config.unlockAspectRatio);
             }
             if (cachedVideoView != null) {
                 vw = cachedVideoView.getWidth();
@@ -2677,17 +2649,8 @@ public final class NativePipBridgeHook {
             vw = 16;
             vh = 9;
         }
-        float rawRatio = (float) vw / (float) vh;
-        // A transient layout alone does not justify requesting an extended video aspect.
-        boolean extended = measured && config.unlockAspectRatio;
-        float minRatio = extended ? 0.25f : 0.42f;
-        float maxRatio = extended ? 4.0f : 2.38f;
-        if (rawRatio < minRatio) {
-            return new Rational(Math.round(minRatio * 1000f), 1000);
-        } else if (rawRatio > maxRatio) {
-            return new Rational(Math.round(maxRatio * 1000f), 1000);
-        }
-        return new Rational(vw, vh);
+        // A transient layout alone does not justify an extended aspect.
+        return PipAspect.measured(vw, vh, measured && config.globalEnabled && config.unlockAspectRatio);
     }
 
     private static void syncPipAspectRatioWhileInPip(Activity act) {
@@ -2698,12 +2661,11 @@ public final class NativePipBridgeHook {
         try {
             Rational rational = buildAspectRational();
             if (rational.equals(submittedFor(act))) return;
-            PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
-                    .setAspectRatio(rational);
+            PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder();
             if (Build.VERSION.SDK_INT >= 31) {
                 builder.setSeamlessResizeEnabled(true);
             }
-            submitPipParams(act, builder.build());
+            rational = submitPipParams(act, builder, rational, false);
             rememberSubmittedAspect(act, rational);
             invalidatePipLayoutCache();
             if (lastLoggedPipRatio == null || !lastLoggedPipRatio.equals(rational)) {
@@ -2724,10 +2686,25 @@ public final class NativePipBridgeHook {
         submittedAspect = ratio;
     }
 
-    private static void submitPipParams(Activity act, PictureInPictureParams params) {
+    // Only retry our own extended request, once. Never modify a host app's Builder.
+    private static Rational submitPipParams(Activity act, PictureInPictureParams.Builder builder,
+                                            Rational ratio, boolean enter) {
+        // Keep the exact submitted value. Params.getAspectRatio() returned a float on API 31/32.
+        try {
+            return submitOnce(act, builder.setAspectRatio(ratio).build(), enter) ? ratio : null;
+        } catch (IllegalArgumentException rejected) {
+            Rational safe = PipAspect.rejected(ratio);
+            if (safe == null) throw rejected;
+            return submitOnce(act, builder.setAspectRatio(safe).build(), enter) ? safe : null;
+        }
+    }
+
+    private static boolean submitOnce(Activity act, PictureInPictureParams params, boolean enter) {
+        if (enter) return act.enterPictureInPictureMode(params);
         submittingParams.set(true);
         try {
             act.setPictureInPictureParams(params);
+            return true;
         } finally {
             submittingParams.remove();
         }
@@ -2758,13 +2735,12 @@ public final class NativePipBridgeHook {
         try {
             Rational rational = buildAspectRational();
             PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
-                    .setAspectRatio(rational)
                     .setAutoEnterEnabled(autoEnter)
                     .setSeamlessResizeEnabled(true);
             if (autoEnter) {
                 setVisibleVideoHint(act, builder, rational);
             }
-            submitPipParams(act, builder.build());
+            rational = submitPipParams(act, builder, rational, false);
             if (autoEnter == Boolean.TRUE.equals(originalAutoEnter.get(act))) appliedAutoEnter.remove(act);
             else appliedAutoEnter.put(act, autoEnter);
             rememberSubmittedAspect(act, rational);
@@ -2862,13 +2838,13 @@ public final class NativePipBridgeHook {
 
         try {
             Rational rational = buildAspectRational();
-            PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
-                    .setAspectRatio(rational);
+            PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder();
             if (Build.VERSION.SDK_INT >= 31) {
                 builder.setSeamlessResizeEnabled(true);
             }
             setVisibleVideoHint(act, builder, rational);
-            boolean ok = act.enterPictureInPictureMode(builder.build());
+            rational = submitPipParams(act, builder, rational, true);
+            boolean ok = rational != null;
             if (ok) {
                 rememberSubmittedAspect(act, rational);
             } else {
@@ -2895,7 +2871,18 @@ public final class NativePipBridgeHook {
         syncMediaSessionStateWithPos(getIjkPosition());
     }
 
-    private static PlaybackState correctStaleBiliPause(PlaybackState reported) {
+    // Preserve the original actions, queue item and position. The player did not
+    // actually start, so the menu must still offer Play until the user requests it.
+    private static PlaybackState pausedOnResume(MediaSession session, PlaybackState state) {
+        PipBridgeSession.Pause blocked = blockedResume;
+        if (blocked == null || !userPausedInPip || state == null || state.getState() != PlaybackState.STATE_PLAYING
+                || !blocked.page(PIP.owner()) || !samePausedItem(blocked, session, state)) return state;
+        return new PlaybackState.Builder(state)
+                .setState(PlaybackState.STATE_PAUSED, state.getPosition(), 0f, SystemClock.elapsedRealtime()).build();
+    }
+
+    private static PlaybackState correctBiliPlaybackState(PlaybackState reported) {
+        if (blockedResume != null) return pausedOnResume(MEDIA.soleApp(), reported);
         if (reported == null || reported.getState() != PlaybackState.STATE_PAUSED
                 || !PIP.active() || !config.globalEnabled || !config.fallbackNativePip
                 || userPausedInPip || Boolean.TRUE.equals(ALLOW_PIP_PAUSE.get())
@@ -2928,7 +2915,7 @@ public final class NativePipBridgeHook {
             MediaSession app = MEDIA.soleApp();
             if (app != null && PipConstants.BILI_PACKAGE.equals(targetPkg)) {
                 PlaybackState old = app.getController().getPlaybackState();
-                PlaybackState current = correctStaleBiliPause(old);
+                PlaybackState current = correctBiliPlaybackState(old);
                 if (current != old) app.setPlaybackState(current);
             }
             return;
@@ -4267,7 +4254,7 @@ public final class NativePipBridgeHook {
                     if (param.thisObject != null && ptr != 0L &&
                             (param.thisObject != activeChronosRef.get() || activeChronosPtr != ptr)) {
                         // Do not replay another engine's subtitle/track frames to a new decoder.
-                        lastOriginalFilterFrame = lastOriginalConfigFrame = lastPrePipSubtitleConfigFrame = null;
+                        lastStoryRectFrame = lastOriginalFilterFrame = lastOriginalConfigFrame = lastPrePipSubtitleConfigFrame = null;
                         lastPrePipSafeAreaFrame = null;
                         lastPrePipFullScreenFrame = lastPrePipVideoSizeFrame = lastChronosPlaybackFrame = null;
                         prePipDanmakuBaseScale = -1;
@@ -4400,7 +4387,10 @@ public final class NativePipBridgeHook {
                 || text.contains("\"fixed_bottom_margin\"")
                 || text.contains("\"fixedBottomMargin\"");
 
-        if (!isVideoSizeMsg && !hasLayoutKeys && !hasDanmakuConfigKeys && !hasFilterKeys && !hasSubtitleKeys) {
+        // Story can send its visible rectangle separately from font and occupancy.
+        boolean hasStoryRect = text.contains("\"visible_rect\"") && text.contains("OnDanmakuConfigChanged")
+                && PipConstants.BILI_PACKAGE.equals(targetPkg);
+        if (!isVideoSizeMsg && !hasLayoutKeys && !hasDanmakuConfigKeys && !hasFilterKeys && !hasSubtitleKeys && !hasStoryRect) {
             return null;
         }
 
@@ -4414,6 +4404,7 @@ public final class NativePipBridgeHook {
             }
         }
 
+        if (hasStoryRect && (!PIP.active() || lastStoryRectFrame == null)) lastStoryRectFrame = frame;
         if (!PIP.active()) {
             // Snapshot pre-PiP frames only when outside PiP so exit restore never uses PiP-mutated payloads
             if (isVideoSizeMsg) {
@@ -4459,7 +4450,7 @@ public final class NativePipBridgeHook {
         if (hasDanmakuConfigKeys && lastOriginalConfigFrame == null) lastOriginalConfigFrame = frame;
         if (hasFilterKeys && lastOriginalFilterFrame == null) lastOriginalFilterFrame = frame;
         if (hasSubtitleKeys && lastPrePipSubtitleConfigFrame == null) lastPrePipSubtitleConfigFrame = frame;
-        boolean allowDanmaku = (hasDanmakuConfigKeys || hasFilterKeys)
+        boolean allowDanmaku = (hasDanmakuConfigKeys || hasFilterKeys || hasStoryRect)
                 && config.danmakuKeep && userDanmakuVisibleBeforePip;
         if (allowDanmaku || hasSubtitleKeys) {
             String cfgPatched = patchChronosConfigJson(working, true, allowDanmaku);
@@ -4581,6 +4572,23 @@ public final class NativePipBridgeHook {
         }
         sendChronosSubtitlePixels(engine, ptr, entering);
         if (subtitles != null) sendChronosSettings(engine, ptr, subtitles, entering, apply);
+        if ((apply || restore) && lastStoryRectFrame != subtitles) sendStoryRect(engine, ptr, apply, area);
+    }
+
+    private static void sendStoryRect(Object engine, long ptr, boolean apply, ChronosFrame area) {
+        ChronosFrame frame = lastStoryRectFrame;
+        if (frame == null || frame == area || !storyPlayer(activePlayerActivityRef.get())) return;
+        // An older mixed packet must not overwrite newer occupancy, language or scale.
+        try {
+            JSONObject root = new JSONObject(frame.json);
+            JSONObject rect = root.getJSONObject("args").getJSONObject("visible_rect");
+            root.put("args", new JSONObject().put("visible_rect", rect));
+            if (apply) {
+                if (!fitStoryRect(root)) return;
+                root.getJSONObject("args").put("colorpip_resize_config", true);
+            }
+            sendChronosFramePayload(engine, ptr, frame, root.toString());
+        } catch (org.json.JSONException ignored) {}
     }
 
     private static void sendChronosSettings(Object engine, long ptr, ChronosFrame frame,
@@ -4647,8 +4655,9 @@ public final class NativePipBridgeHook {
             }
         }
         ChronosFrame origFrame = lastOriginalConfigFrame;
-        if (config.danmakuKeep && userDanmakuVisibleBeforePip && origFrame != null) {
-            sendChronosSettings(engine, ptr, origFrame, true, true);
+        if (config.danmakuKeep && userDanmakuVisibleBeforePip) {
+            if (origFrame != null) sendChronosSettings(engine, ptr, origFrame, true, true);
+            sendStoryRect(engine, ptr, true, origFrame);
         }
     }
 
@@ -4925,10 +4934,39 @@ public final class NativePipBridgeHook {
         return changed;
     }
 
+    private static boolean storyPlayer(Activity activity) {
+        return activity != null && PipConstants.BILI_PACKAGE.equals(targetPkg)
+                && activity.getClass().getSimpleName().startsWith("Story");
+    }
+
+    // Chronos stores the Story toolbar offset independently of video geometry. Its
+    // visible_rect is in logical units, multiplied by contentScale by the formatter.
+    private static boolean fitStoryRect(JSONObject root) throws org.json.JSONException {
+        if (!"OnDanmakuConfigChanged".equals(root.optString("method"))) return false;
+        JSONObject args = root.optJSONObject("args");
+        JSONObject rect = args == null ? null : args.optJSONObject("visible_rect");
+        if (rect == null) return false;
+        Activity owner = PIP.owner();
+        if (!storyPlayer(owner)) return false;
+        int width = chronosCanvas == null ? lastAppliedViewportW : canvasWidth;
+        int height = chronosCanvas == null ? lastAppliedViewportH : canvasHeight;
+        if (width <= 0 || height <= width) return false;
+        JSONArray origin = rect.optJSONArray("origin"), size = rect.optJSONArray("size");
+        if (origin == null || origin.length() != 2 || size == null || size.length() != 2
+                || !(size.optDouble(0) > 0 && size.optDouble(1) > 0)) return false;
+        float density = owner.getResources().getDisplayMetrics().density;
+        float top = config.edgeGuard ? Math.min(6f, height / density / 16f) : 0f;
+        origin.put(0, 0).put(1, (double) top);
+        size.put(0, (double) width / density).put(1, (double) height / density - top);
+        android.util.Log.d("ColorPiPTracks", "Story viewport=" + width + "x" + height + " topDp=" + top);
+        return true;
+    }
+
     private static String patchChronosConfigJson(String jsonStr, boolean forPip, boolean allowDanmaku) {
         try {
             JSONObject root = new JSONObject(jsonStr);
             boolean changed = patchJsonRecursive(root, 0, forPip, allowDanmaku);
+            if (forPip && allowDanmaku) changed |= fitStoryRect(root);
             return changed ? root.toString() : null;
         } catch (Throwable ignored) {
             return null;

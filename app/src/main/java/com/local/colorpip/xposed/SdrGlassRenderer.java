@@ -4,6 +4,7 @@ import com.local.colorpip.core.PipGlassProfile;
 
 import android.graphics.SurfaceTexture;
 import android.graphics.Rect;
+import android.hardware.DataSpace;
 import android.opengl.*;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -50,6 +51,18 @@ final class SdrGlassRenderer {
         thread.start();worker=new Handler(thread.getLooper());
         worker.post(this::open);
     }
+    static boolean sdrFrame(int dataSpace) {
+        // Validate the actual texture on every latch, including after a change
+        // of representation that reused the same decoder and Surface.
+        switch (DataSpace.getTransfer(dataSpace)) {
+            case DataSpace.TRANSFER_SRGB:
+            case DataSpace.TRANSFER_SMPTE_170M:
+            case DataSpace.TRANSFER_GAMMA2_2:
+            case DataSpace.TRANSFER_GAMMA2_6:
+            case DataSpace.TRANSFER_GAMMA2_8: return true;
+            default: return false;
+        }
+    }
     private void open(){
         try {
             EGLDisplay candidate = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
@@ -72,11 +85,9 @@ final class SdrGlassRenderer {
             decoder=new SurfaceTexture(textures[0]); decoder.setDefaultBufferSize(producer.width(),producer.height());
             decoder.setOnFrameAvailableListener(st->{if(!closed)try{
                 st.updateTexImage();
-                if (android.os.Build.VERSION.SDK_INT >= 33) {
-                    int transfer=android.hardware.DataSpace.getTransfer(st.getDataSpace());
-                    if (transfer==android.hardware.DataSpace.TRANSFER_ST2084 || transfer==android.hardware.DataSpace.TRANSFER_HLG)
-                        throw new IllegalStateException("HDR uses original player output");
-                }
+                latched=false;
+                if (!sdrFrame(st.getDataSpace()))
+                    throw new IllegalStateException("Non-SDR or unclassified frame uses native output");
                 st.getTransformMatrix(matrix);
                 if (!sampleRegion.equals(producer)) {
                     float w = producer.width(), h = producer.height();

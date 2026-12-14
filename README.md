@@ -7,7 +7,7 @@
 <p align="center">Flexible sizing, glass controls, and playback gestures for ColorOS picture-in-picture.</p>
 
 <p align="center">
-  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.0 · GPL-3.0-only</strong>
+  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.1 · GPL-3.0-only</strong>
 </p>
 
 <p align="center">
@@ -17,6 +17,14 @@
   <a href="#build-from-source">Build</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
+
+## 1.10.1 hotfix
+
+This maintenance build keeps the 1.10.0 controls, gestures, optics and animation timing. It uses the visible player and media item to route playback and close actions. When a required system interface is missing, it keeps the corresponding stock action. Extended ratios apply only to the module's Bilibili bridge after a framework capability check. Other apps keep their original PiP parameters.
+
+Diagnostics distinguish a running build, available hooks and observed usage. Backups can restore the highlight loop. Older files leave this preference untouched. Language and LSPosed scopes stay on the device. The import and export limits are 2 MiB and 32,768 preference entries.
+
+In Bilibili’s mainland app, portrait feed comments now stay near the top of PiP and a manual pause with the screen off survives unlocking. See the [bilingual release notes](https://github.com/CodaD276/ColorPiP/releases/tag/v1.10.1).
 
 ## New in 1.10.0
 
@@ -45,10 +53,10 @@ ColorPiP recognizes the mainland, international and HD editions of Bilibili sepa
 
 ## Compatibility
 
-| Environment | Verification for 1.10.0 |
+| Environment | Verification for 1.10.1 |
 | --- | --- |
-| **ColorOS 17** | The release candidate was tested on one OPPO PMX110 with system PiP, process diagnostics and the mainland Bilibili 9.17.0 client. Tests covered recommended videos, closing PiP and returning to the player. |
-| **ColorOS 16** | Legacy PiP and PiP2 compatibility paths are included. Device testing is pending. |
+| **ColorOS 17** | Candidate testing on an OPPO PMX110 (17.0.1.202) with Bilibili mainland 9.17.0 covered PiP, portrait comments, screen-off pause, manual resume after unlock and returning after closing PiP. Only selected interfaces were checked offline for 17.0.2.301. |
+| **ColorOS 16** | Legacy PiP and PiP2 paths are included. A report of missing diagnostic replies across processes on 1.10.0 remains under investigation. Device verification of 1.10.1 is pending. |
 | **Other devices** | Results may vary across models, foldables, regional firmware and player builds. |
 
 Some rotation, gesture animations, and player integrations use PiP2-specific interfaces. Live glass sampling and HDR depend on the firmware, player, and media. Diagnostics shows the active PiP engine, settings access, and hardware corner support.
@@ -59,7 +67,7 @@ Some rotation, gesture animations, and player integrations use PiP2-specific int
 2. Scope **SystemUI** for window controls and the target video apps for player integration. The Android framework and launcher scopes enable their corresponding features. Scope ColorPiP itself for the in-app self-check.
 3. Reload affected processes using your framework’s supported method. Grant PiP access to target apps in Android settings and check the running versions in Diagnostics.
 
-**Upgrading from public 1.9.2** — Export your settings from Backup and restore, keep the file and install the signed release over the existing app.
+**Upgrading from public 1.9.2 or 1.10.0** — Export your settings from Backup and restore, keep the file and install the signed release over the existing app.
 
 > **Migrating from an internal build**
 >
@@ -75,7 +83,7 @@ Use Python 3, JDK 17+, Android SDK Platform 36, and Build Tools 36.0.0. Set `JAV
 python build.py
 ```
 
-The development APK is written to `dist/ColorPiP-v1.10.0-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
+The development APK is written to `dist/ColorPiP-v1.10.1-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
 
 [Offline verification](tests/README.md)
 
