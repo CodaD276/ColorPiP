@@ -1,6 +1,9 @@
 package com.local.colorpip.ui;
 
+import android.content.BroadcastReceiver;
+import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.widget.TextView;
@@ -52,6 +55,114 @@ public class DiagnosticEvidenceCheck {
         r.processes.put(DiagnosticEvidence.LAUNCHER, CURRENT);
         r.appItems.add(player(PipConstants.BILI_PACKAGE, true, false));
         return r;
+    }
+
+    public static class TestHome extends MainActivity {
+        BroadcastReceiver last;
+        boolean unavailable;
+
+        @Override public void sendOrderedBroadcast(Intent intent, String permission, Bundle options,
+                BroadcastReceiver result, Handler main, int code, String data, Bundle extras) {
+            sendOrderedBroadcast(intent, permission, result, main, code, data, extras);
+        }
+
+        @Override public void sendOrderedBroadcast(Intent intent, String permission,
+                BroadcastReceiver result, Handler main, int code, String data, Bundle extras) {
+            assertEquals(PipConstants.ACTION_DIAG_PING, intent.getAction());
+            assertEquals(PipConstants.SYSTEMUI_PACKAGE, intent.getPackage());
+            int flags = Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND;
+            assertEquals(flags, flags & intent.getFlags());
+            if (unavailable) throw new SecurityException();
+            last = result;
+        }
+    }
+
+    @Test public void homeWithoutSelfHookStillPingsAndIgnoresLateResults() throws Exception {
+        try (var host = Robolectric.buildActivity(TestHome.class).setup()) {
+            TestHome home = host.get();
+            assertNotNull(home.last);
+            var checks = new java.util.ArrayList<SystemUiStatus>();
+            Handler main = new Handler(Looper.getMainLooper());
+            SystemUiStatus.query(home, main, (status, extras) -> checks.add(status));
+            BroadcastReceiver late = home.last;
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(SystemUiStatus.TIMEOUT_MS + 1));
+            late.onReceive(home, new Intent());
+            home.unavailable = true;
+            SystemUiStatus.query(home, main, (status, extras) -> checks.add(status));
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(SystemUiStatus.TIMEOUT_MS + 1));
+            assertEquals(java.util.List.of(SystemUiStatus.TIMEOUT, SystemUiStatus.UNAVAILABLE), checks);
+        }
+    }
+
+    @Test public void optionalSelfCheckAndExplicitStockMotionAreNotHookFailures() throws Exception {
+        try (var host = Robolectric.buildActivity(DiagnosticsActivity.class).setup()) {
+            DiagnosticsActivity h = host.get();
+            DiagReport r = sample();
+            r.selfHook = false;
+            r.processes.put(DiagnosticEvidence.LAUNCHER, new Reply(State.REPLIED, VERSION, CODE, false));
+            DiagnosticEvidence evidence = new DiagnosticEvidence(h, r);
+            assertFalse(evidence.readinessUnknown);
+            assertTrue(evidence.launcher.contains(h.getString(R.string.diag_motion_stock)));
+            h.renderDiagnostics(r);
+            TextView title = field(h, "summaryTitleView");
+            assertEquals(h.getString(R.string.all_clear), title.getText().toString());
+            r.processes.put(DiagnosticEvidence.LAUNCHER, new Reply(State.TIMEOUT, "", 0, false));
+            assertFalse(new DiagnosticEvidence(h, r).launcher.contains(h.getString(R.string.diag_motion_stock)));
+            r.processes.put(DiagnosticEvidence.LAUNCHER, OLD);
+            r.processes.put(DiagnosticEvidence.FRAMEWORK, OLD);
+            r.processes.put(PipConstants.BILI_PACKAGE, OLD);
+            h.renderDiagnostics(r);
+            TextView reason = field(h, "versionReason");
+            for (int hint : new int[]{R.string.diag_reload_framework, R.string.diag_reload_launcher, R.string.diag_reload_player})
+                assertTrue(reason.getText().toString().contains(h.getString(hint)));
+        }
+    }
+
+    @Test public void menuAttachmentUseAndStockCloseAreIndependent() {
+        var h = org.robolectric.RuntimeEnvironment.getApplication();
+        DiagReport r = sample();
+        Bundle b = new Bundle();
+        b.putBoolean("alive", true);
+        b.putInt("version_code", CODE);
+        b.putString("version_name", VERSION);
+        b.putBoolean("prefs_readable", true);
+        b.putBoolean("pip2_ready", true);
+        b.putString("shell_runtime", "PiP");
+        r.readSystemUi(true, b);
+        assertEquals(SystemUiStatus.READY, r.systemUi);
+        String legacy = "\n" + h.getString(R.string.legacy_return);
+        assertEquals(h.getString(R.string.diag_menu_unknown) + legacy, DiagnosticEvidence.menuCapabilities(h, r));
+        b.putBoolean("menu_attached", true);
+        r.readSystemUi(true, b);
+        assertEquals(h.getString(R.string.diag_menu_attached) + legacy, DiagnosticEvidence.menuCapabilities(h, r));
+        b.putBoolean("menu_used", false);
+        b.putBoolean("custom_close_supported", false);
+        r.readSystemUi(true, b);
+        String idle = DiagnosticEvidence.menuCapabilities(h, r);
+        assertTrue(idle.contains(h.getString(R.string.cp_menu_wait)));
+        assertTrue(idle.contains(h.getString(R.string.diag_close_stock)));
+        b.putBoolean("menu_used", true);
+        b.putBoolean("custom_close_supported", true);
+        r.readSystemUi(true, b);
+        String used = DiagnosticEvidence.menuCapabilities(h, r);
+        assertTrue(used.contains(h.getString(R.string.cp_menu_used)));
+        assertTrue(used.contains(h.getString(R.string.diag_close_ready)));
+        b.putBoolean("menu_attached", false);
+        r.readSystemUi(true, b);
+        assertEquals(SystemUiStatus.UNSUPPORTED, r.systemUi);
+        assertTrue(DiagnosticEvidence.menuCapabilities(h, r).contains(h.getString(R.string.diag_menu_missing)));
+        assertFalse(DiagnosticEvidence.menuCapabilities(h, r).contains(legacy));
+        b.remove("menu_attached");
+        b.putBoolean("shell_supported", false);
+        b.putString("shell_runtime", "");
+        r.readSystemUi(true, b);
+        assertTrue(r.sysUiAlive);
+        assertEquals(SystemUiStatus.UNSUPPORTED, r.systemUi);
+        b.putInt("version_code", 113);
+        b.putString("version_name", "1.10.0");
+        assertEquals(SystemUiStatus.VERSION_MISMATCH, SystemUiStatus.from(true, b));
+        b.putInt("version_code", 0);
+        assertEquals(SystemUiStatus.UNKNOWN, SystemUiStatus.from(true, b));
     }
 
     @Test public void probesOnlyInstalledVideoTargets() {

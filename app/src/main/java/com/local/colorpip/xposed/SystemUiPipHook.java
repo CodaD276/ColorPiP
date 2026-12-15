@@ -19,6 +19,7 @@ import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.PointF;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -65,6 +66,7 @@ import com.local.colorpip.ui.IosPipLayoutMetrics;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -172,7 +174,7 @@ public final class SystemUiPipHook {
     private static final String LEGACY_PIP = "com.android.wm.shell.pip";
     private static volatile String activeShell = "";
     private static boolean pip2Available, legacyAvailable;
-    private static volatile boolean pip2MenuAttached, legacyMenuAttached;
+    private static volatile boolean pip2MenuAttached, legacyMenuAttached, closeAttached;
     private static volatile String lastMenu = "";
     private static final PipWindow.Sizes SIZES = new PipWindow.Sizes();
 
@@ -193,20 +195,18 @@ public final class SystemUiPipHook {
     public static void install(ClassLoader cl) {
         sysUiClassLoader = cl;
         reloadConfig(true);
-        pip2Available = hasPhoneMenu(cl, PIP2);
-        legacyAvailable = hasPhoneMenu(cl, LEGACY_PIP);
-        Class<?> application = XposedHelpers.findClassIfExists("com.android.systemui.SystemUIApplication", cl);
-        if (application != null) {
-            XposedBridge.hookAllMethods(application, "onCreate", new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.thisObject instanceof Context) ensureConfigReceiver((Context) param.thisObject);
-                }
-            });
-        }
+        hookApplication(cl);
+        PhonePipMenu modern = PhonePipMenu.resolve(cl, PIP2);
+        PhonePipMenu legacy = PhonePipMenu.resolve(cl, LEGACY_PIP);
+        pip2Available = modern != null;
+        legacyAvailable = legacy != null;
         if (!pip2Available && !legacyAvailable) {
             XposedBridge.log(TAG + "No compatible phone PiP menu in this SystemUI");
             return;
         }
+        pip2MenuAttached = pip2Available && bindMenu(modern, PIP2);
+        legacyMenuAttached = legacyAvailable && bindMenu(legacy, LEGACY_PIP);
+        if (!pip2MenuAttached && !legacyMenuAttached) return;
         String initMsg = "Installing phone PiP hooks v" + PipConstants.MODULE_VERSION_NAME
                 + " (PiP2=" + pip2Available + ", legacy=" + legacyAvailable + ")";
         XposedBridge.log(TAG + initMsg);
@@ -218,8 +218,8 @@ public final class SystemUiPipHook {
         hookSizeSpecSource(cl);
         hookDoubleTapResize(cl);
         hookSnapAlgorithm(cl);
-        if (pip2Available) {
-            hookPhoneShell(cl, PIP2);
+        if (pip2MenuAttached) {
+            hookPhoneShell(cl, PIP2, modern);
             hookRotationSizing(cl);
             hookDoubleTapPlayPause(cl);
             hookDesktopFreeFloat(cl);
@@ -228,20 +228,25 @@ public final class SystemUiPipHook {
             hookResizeTransitionSmoothness(cl);
             hookPipTransition(cl);
         }
-        if (legacyAvailable) hookPhoneShell(cl, LEGACY_PIP);
+        if (legacyMenuAttached) hookPhoneShell(cl, LEGACY_PIP, legacy);
     }
 
-    private static boolean hasPhoneMenu(ClassLoader loader, String namespace) {
-        Class<?> menu = XposedHelpers.findClassIfExists(namespace + ".phone.PipMenuView", loader);
-        Class<?> controller = XposedHelpers.findClassIfExists(namespace + ".phone.PhonePipMenuController", loader);
-        if (menu == null || controller == null || !ViewGroup.class.isAssignableFrom(menu)) return false;
-        try {
-            menu.getDeclaredMethod("updateActionViews", int.class, Rect.class);
-            menu.getDeclaredMethod("showMenu", int.class, Rect.class, boolean.class, boolean.class, boolean.class);
-            controller.getDeclaredField("mPipMenuView");
-            return true;
-        } catch (ReflectiveOperationException | LinkageError missing) {
-            return false;
+    // Diagnostics must also work on a Shell without a supported PiP implementation.
+    private static void hookApplication(ClassLoader loader) {
+        for (String name : new String[]{"com.android.systemui.SystemUIApplication",
+                "com.android.systemui.application.impl.SystemUIApplicationImpl"}) {
+            Class<?> type = XposedHelpers.findClassIfExists(name, loader);
+            if (type == null) continue;
+            try {
+                Method create = PhonePipMenu.instanceVoid(type, "onCreate");
+                if (XposedBridge.hookMethod(create, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof Context) ensureConfigReceiver((Context) param.thisObject);
+                    }
+                }) != null) return;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                XposedBridge.log(TAG + "SystemUI startup callback unavailable: " + name);
+            }
         }
     }
 
@@ -330,11 +335,12 @@ public final class SystemUiPipHook {
         }
     }
 
-    private static void hookPhoneShell(ClassLoader loader, String namespace) {
+    private static void hookPhoneShell(ClassLoader loader, String namespace, PhonePipMenu menu) {
         hookSurfaceHelper(loader, namespace);
         hookTouchHandler(loader, namespace);
-        hookMenuController(loader, namespace);
-        hookMenuViewAnimations(loader, namespace);
+        hookMenuController(menu.controller, namespace);
+        if (PIP2.equals(namespace)) closeAttached = hookClose(menu.closeButton(loader, namespace));
+        hookMenuVisibility(menu.view);
     }
 
     static PipConfig getConfig() {
@@ -369,11 +375,11 @@ public final class SystemUiPipHook {
                 else entering.set(depth - 1);
             }
         };
-        if (pip2Available) {
+        if (pip2MenuAttached) {
             scopeEntry(cl, scope, PIP2 + ".phone.PipTransition", "getEnterPipTransaction");
             scopeEntry(cl, scope, PIP2 + ".phone.PipController", "getSwipePipToHomeBounds");
         }
-        if (legacyAvailable) {
+        if (legacyMenuAttached) {
             scopeEntry(cl, scope, LEGACY_PIP + ".PipTaskOrganizer", "onTaskAppeared", "startSwipePipToHome");
             scopeEntry(cl, scope, LEGACY_PIP + ".PipTransition", "augmentRequest", "startEnterAnimation");
         }
@@ -532,6 +538,12 @@ public final class SystemUiPipHook {
                 "com.android.wm.shell.common.pip.PipBoundsAlgorithm", cl);
         if (controller == null || algorithm == null) return;
         try {
+            Method rotate;
+            try {
+                rotate = PhonePipMenu.instanceVoid(controller, "updateBoundsOnDisplayChange", float.class);
+            } catch (NoSuchMethodException nativeRotation) {
+                return;
+            }
             XposedHelpers.findAndHookMethod(algorithm, "getMovementBounds", Rect.class, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     Object owner = rotatingController.get();
@@ -542,7 +554,7 @@ public final class SystemUiPipHook {
                     fitRotationBounds(owner, candidate);
                 }
             });
-            XposedHelpers.findAndHookMethod(controller, "updateBoundsOnDisplayChange", float.class, new XC_MethodHook() {
+            XposedBridge.hookMethod(rotate, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (getConfig().globalEnabled) rotatingController.set(param.thisObject);
                 }
@@ -811,6 +823,102 @@ public final class SystemUiPipHook {
         }
     }
 
+    private static void rememberSurfaceHelper(Object helper) {
+        if (activeSurfaceHelperRef.get() != helper) activeSurfaceHelperRef = new WeakReference<>(helper);
+    }
+
+    // Some PiP2 implementations keep the stock radius final. Override only the radius
+    // in the same transaction, preserving the source-to-destination scale used by Shell.
+    private static void hookFixedCorners(Class<?> helper, ClassLoader loader, String namespace) throws NoSuchMethodException {
+        Class<?> tx = SurfaceControl.Transaction.class;
+        Method set = tx.getMethod("setCornerRadius", SurfaceControl.class, float.class);
+        Method toggle = helper.getDeclaredMethod("round", tx, SurfaceControl.class, boolean.class);
+        Method scaled = helper.getDeclaredMethod("round", tx, SurfaceControl.class, Rect.class, Rect.class);
+        if (toggle.getReturnType() != helper || scaled.getReturnType() != helper) return;
+        XC_MethodHook round = new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                if (param.getResult() != param.thisObject || param.thisObject == null) return;
+                rememberSurfaceHelper(param.thisObject);
+                PipConfig cfg = getConfig();
+                if (!cfg.globalEnabled || Boolean.FALSE.equals(param.args[2])) return;
+                float radius = clampCornerRadiusPx(dpToPx(null, cfg.cornerRadiusDp));
+                if (param.args.length == 4) {
+                    Rect src = (Rect) param.args[2], dst = (Rect) param.args[3];
+                    radius = scaledCornerRadius(radius, src, dst);
+                    if (radius < 0f) return;
+                }
+                set.invoke(param.args[0], param.args[1], radius);
+            }
+        };
+        XposedBridge.hookMethod(toggle, round);
+        XposedBridge.hookMethod(scaled, round);
+        if (PIP2.equals(namespace)) hookFixedAnimationCorners(loader, set);
+    }
+
+    static float scaledCornerRadius(float radius, Rect src, Rect dst) {
+        if (src.isEmpty() || dst.isEmpty()) return -1f;
+        return radius * (float) (Math.hypot(src.width(), src.height()) / Math.hypot(dst.width(), dst.height()));
+    }
+
+    // These animation paths write the radius directly, bypassing round(). Only use
+    // transactions still owned by the caller. Fling submits its transaction internally.
+    private static void hookFixedAnimationCorners(ClassLoader loader, Method set) {
+        Class<?> tx = SurfaceControl.Transaction.class;
+        String prefix = PIP2 + ".animation.";
+        try {
+            Class<?> type = loader.loadClass(prefix + "PipResizeAnimator");
+            Method resize = type.getDeclaredMethod("setBoundsAndRotation", tx, SurfaceControl.class,
+                    Rect.class, Rect.class, float.class, int.class, int.class);
+            if (Modifier.isStatic(resize.getModifiers()) && resize.getReturnType() == void.class) {
+                XposedBridge.hookMethod(resize, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        PipConfig cfg = getConfig();
+                        if (cfg.globalEnabled && (int) param.args[5] > 0) {
+                            param.args[5] = Math.round(clampCornerRadiusPx(dpToPx(null, cfg.cornerRadiusDp)));
+                        }
+                    }
+                });
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            XposedBridge.log(TAG + "Using native resize corners");
+        }
+        for (boolean alpha : new boolean[]{false, true}) {
+            try {
+                Class<?> type = loader.loadClass(prefix + (alpha ? "PipAlphaAnimator" : "PipEnterAnimator"));
+                Method update = alpha
+                        ? PhonePipMenu.instanceVoid(type, "onAlphaAnimationUpdate", float.class, tx)
+                        : PhonePipMenu.instanceVoid(type, "onEnterAnimationUpdate",
+                                PointF.class, PointF.class, Rect.class, float.class, tx);
+                Field leash = type.getDeclaredField("mLeash");
+                if (leash.getType() != SurfaceControl.class) continue;
+                leash.setAccessible(true);
+                Field finish = alpha ? type.getDeclaredField("mFinishTransaction") : null;
+                Field direction = alpha ? type.getDeclaredField("mDirection") : null;
+                if (alpha) {
+                    if (finish.getType() != tx || direction.getType() != int.class) continue;
+                    finish.setAccessible(true);
+                    direction.setAccessible(true);
+                }
+                XposedBridge.hookMethod(update, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        PipConfig cfg = getConfig();
+                        if (!cfg.globalEnabled || param.getThrowable() != null) return;
+                        // Alpha writes immediately. Only its final enter transaction is
+                        // applied again by the animation listener. Never edit an exit.
+                        if (alpha && ((float) param.args[0] != 1f || direction.getInt(param.thisObject) != 0
+                                || finish.get(param.thisObject) != param.args[1])) return;
+                        SurfaceControl surface = (SurfaceControl) leash.get(param.thisObject);
+                        if (surface == null || !surface.isValid()) return;
+                        set.invoke(param.args[alpha ? 1 : 4], surface,
+                                clampCornerRadiusPx(dpToPx(null, cfg.cornerRadiusDp)));
+                    }
+                });
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                XposedBridge.log(TAG + "Using native enter corners for alpha=" + alpha);
+            }
+        }
+    }
+
     private static void hookSurfaceHelper(final ClassLoader cl, String namespace) {
         try {
             Class<?> cls = XposedHelpers.findClassIfExists(
@@ -819,10 +927,15 @@ public final class SystemUiPipHook {
                 return;
             }
 
+            if (Modifier.isFinal(cls.getDeclaredField("mCornerRadius").getModifiers())) {
+                hookFixedCorners(cls, cl, namespace);
+                return;
+            }
+
             XposedBridge.hookAllMethods(cls, "round", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    activeSurfaceHelperRef = new WeakReference<>(param.thisObject);
+                    rememberSurfaceHelper(param.thisObject);
                     PipConfig cfg = getConfig();
                     if (cfg.globalEnabled) {
                         int px = dpToPx(resolveContext(param.thisObject), cfg.cornerRadiusDp);
@@ -834,7 +947,7 @@ public final class SystemUiPipHook {
                 XposedBridge.hookAllMethods(cls, "getCornerRadius", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        activeSurfaceHelperRef = new WeakReference<>(param.thisObject);
+                        rememberSurfaceHelper(param.thisObject);
                         PipConfig cfg = getConfig();
                         if (cfg.globalEnabled) {
                             int px = dpToPx(resolveContext(param.thisObject), cfg.cornerRadiusDp);
@@ -846,7 +959,7 @@ public final class SystemUiPipHook {
                 XposedBridge.hookAllMethods(cls, "reloadResources", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        activeSurfaceHelperRef = new WeakReference<>(param.thisObject);
+                        rememberSurfaceHelper(param.thisObject);
                         PipConfig cfg = reloadConfig(true);
                         if (cfg.globalEnabled) {
                             int px = dpToPx(resolveContext(param.thisObject), cfg.cornerRadiusDp);
@@ -864,7 +977,7 @@ public final class SystemUiPipHook {
                         new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) {
-                                activeSurfaceHelperRef = new WeakReference<>(param.thisObject);
+                                rememberSurfaceHelper(param.thisObject);
                                 PipConfig cfg = getConfig();
                                 if (!cfg.globalEnabled) {
                                     return;
@@ -1168,6 +1281,7 @@ public final class SystemUiPipHook {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if ("onInit".equals(param.method.getName())) activeShell = namespace;
+                    else if (!activeShell.isEmpty() && !namespace.equals(activeShell)) return;
                     activeTouchHandlerRef = new WeakReference<>(param.thisObject);
                     Context ctx = resolveContext(param.thisObject);
                     if (ctx != null) {
@@ -1175,11 +1289,12 @@ public final class SystemUiPipHook {
                     }
                 }
             };
+            boolean legacy = LEGACY_PIP.equals(namespace);
             XposedBridge.hookAllMethods(cls, "handleTouchEvent", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args.length == 1 && param.args[0] instanceof MotionEvent
-                            && PIP2.equals(namespace) && (PipClose.isClosing(param.thisObject)
-                            || routeTrackGesture(param.thisObject, (MotionEvent)param.args[0])))
+                    if (param.args.length != 1 || !(param.args[0] instanceof MotionEvent)) return;
+                    if ((!legacy && PipClose.isClosing(param.thisObject))
+                            || routeTrackGesture(param.thisObject, (MotionEvent)param.args[0], legacy))
                         param.setResult(true);
                 }
             });
@@ -1194,8 +1309,9 @@ public final class SystemUiPipHook {
         if (appCtx == null || !CONFIG_RECEIVER_REGISTERED.compareAndSet(false, true)) {
             return;
         }
+        BroadcastReceiver receiver;
         try {
-            BroadcastReceiver receiver = new BroadcastReceiver() {
+            receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
                     if (intent == null) {
@@ -1245,6 +1361,9 @@ public final class SystemUiPipHook {
                             reply.putBoolean("menu_attached", PIP2.equals(shell) ? pip2MenuAttached
                                     : LEGACY_PIP.equals(shell) ? legacyMenuAttached : pip2MenuAttached || legacyMenuAttached);
                             reply.putBoolean("menu_used", !shell.isEmpty() && shell.equals(lastMenu));
+                            if (!shell.isEmpty() || pip2MenuAttached != legacyMenuAttached) {
+                                reply.putBoolean("custom_close_supported", closeAttached && !LEGACY_PIP.equals(shell));
+                            }
                             reply.putString("shell_runtime", PIP2.equals(shell) ? "PiP2"
                                     : LEGACY_PIP.equals(shell) ? "PiP" : "");
                             reply.putBoolean("g2_ready", probeG2Support(sysUiClassLoader));
@@ -1273,9 +1392,22 @@ public final class SystemUiPipHook {
                 }
             };
             ConfigSignals.register(appCtx, receiver, true);
+        } catch (RuntimeException | LinkageError unavailable) {
+            CONFIG_RECEIVER_REGISTERED.set(false);
+            XposedBridge.log(TAG + "Diagnostic receiver unavailable: " + unavailable);
+            return;
+        }
+        XposedBridge.log(TAG + "Registered live config & diagnostics BroadcastReceiver");
+        if (!pip2MenuAttached && !legacyMenuAttached) return;
+        try {
             visualScreenReady = PipDisplay.isVisible(appCtx);
             PipDisplay.register(appCtx, receiver, true);
-            if (pip2Available) PipReturn.register(appCtx, new BroadcastReceiver() {
+        } catch (RuntimeException | LinkageError unavailable) {
+            XposedBridge.log(TAG + "Display events unavailable: " + unavailable);
+        }
+        if (!pip2MenuAttached) return;
+        try {
+            PipReturn.register(appCtx, new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent signal) {
                     Object touch = activeTouchHandlerRef.get();
                     Object executor = getFieldValue(touch, "mMainExecutor");
@@ -1283,10 +1415,8 @@ public final class SystemUiPipHook {
                         ((Executor) executor).execute(() -> returnToPlayer(context, signal, touch));
                 }
             });
-            XposedBridge.log(TAG + "Registered live config & diagnostics BroadcastReceiver");
-        } catch (Throwable t) {
-            CONFIG_RECEIVER_REGISTERED.set(false);
-            XposedBridge.log(TAG + "ensureConfigReceiver error: " + t);
+        } catch (RuntimeException | LinkageError unavailable) {
+            XposedBridge.log(TAG + "Player return unavailable: " + unavailable);
         }
     }
 
@@ -1314,10 +1444,16 @@ public final class SystemUiPipHook {
                 SIZES.forget(cfg.hasLayoutOverride ? activePipPkg : null);
             Object th = activeTouchHandlerRef.get();
             Object bs = (th != null) ? getFieldValue(th, "mPipBoundsState") : activeBoundsStateRef.get();
-            Object sh = (th != null) ? getFieldValue(th, "mSurfaceTransactionHelper") : activeSurfaceHelperRef.get();
+            // Legacy Shell owns both the helper and the pinned surface on its task organizer.
+            Object ts = getFieldValue(th, "mPipTransitionState");
+            Object owner = ts != null ? ts : getFieldValue(th, "mPipTaskOrganizer");
+            Object sh = th == null ? activeSurfaceHelperRef.get()
+                    : getFieldValue(ts == null ? owner : th, "mSurfaceTransactionHelper");
+            if (ts != null && sh == null) {
+                sh = getFieldValue(getFieldValue(th, "mPipScheduler"), "mPipSurfaceTransactionHelper");
+            }
             Object mc = (th != null) ? getFieldValue(th, "mMenuController") : activeMenuControllerRef.get();
             Object mh = (th != null) ? callMethodZero(th, "getMotionHelper") : activeMotionHelperRef.get();
-            Object ts = (th != null) ? getFieldValue(th, "mPipTransitionState") : null;
             Context ctx = resolveContext(th != null ? th : sh);
 
             int cornerPx = dpToPx(ctx, cfg.cornerRadiusDp);
@@ -1332,7 +1468,6 @@ public final class SystemUiPipHook {
             if (!cfg.globalEnabled || cfg.springPreset == PipConstants.SPRING_PRESET_NATIVE) MOTION.restore();
             else if (mh != null) applySpringConfig(mh);
 
-            Object owner = ts != null ? ts : getFieldValue(th, "mPipTaskOrganizer");
             boolean isInPip = Boolean.TRUE.equals(callMethodZero(owner, "isInPip"));
             if (!cfg.globalEnabled) {
                 PipClose.detach(activeMenuControllerRef.get());
@@ -1403,7 +1538,7 @@ public final class SystemUiPipHook {
                 }
             }
 
-            Object leashObj = callMethodZero(ts, "getPinnedTaskLeash");
+            Object leashObj = callMethodZero(owner, ts != null ? "getPinnedTaskLeash" : "getSurfaceControl");
             if (cornerPx >= 0 && leashObj instanceof SurfaceControl) {
                 SurfaceControl leash = (SurfaceControl) leashObj;
                 if (leash.isValid()) {
@@ -1571,7 +1706,6 @@ public final class SystemUiPipHook {
     }
 
     private static void hookResizeTransitionSmoothness(ClassLoader cl) {
-        boolean hookedAny = false;
         try {
             Class<?> resizeAnimCls = XposedHelpers.findClassIfExists(
                     "com.android.wm.shell.pip2.animation.PipResizeAnimator", cl);
@@ -1582,7 +1716,6 @@ public final class SystemUiPipHook {
                         tunePipResizeAnimator(param.thisObject);
                     }
                 });
-                hookedAny = true;
             }
         } catch (Throwable ignored) {}
 
@@ -1601,11 +1734,11 @@ public final class SystemUiPipHook {
                         IN_OVERLAY_FADEOUT.remove();
                     }
                 });
-                XposedBridge.hookAllMethods(schedCls, "scheduleFinishPipBoundsChange", new XC_MethodHook() {
+                XposedBridge.hookMethod(PhonePipMenu.resizeFinish(schedCls), new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         PipConfig cfg = getConfig();
-                        if (!cfg.globalEnabled || param.args == null || param.args.length == 0
+                        if (!cfg.globalEnabled || param.getThrowable() != null
                                 || !(param.args[0] instanceof Rect)) {
                             return;
                         }
@@ -1616,7 +1749,6 @@ public final class SystemUiPipHook {
                         recordRememberedSize(param.thisObject, newBounds);
                     }
                 });
-                hookedAny = true;
             }
         } catch (Throwable ignored) {}
 
@@ -1632,7 +1764,6 @@ public final class SystemUiPipHook {
                         }
                     }
                 });
-                hookedAny = true;
             }
         } catch (Throwable ignored) {}
 
@@ -1653,13 +1784,9 @@ public final class SystemUiPipHook {
                         }
                     }
                 });
-                hookedAny = true;
             }
         } catch (Throwable ignored) {}
 
-        if (hookedAny) {
-            XposedBridge.log(TAG + "Hooked PipResizeAnimator & PipScheduler overlay crossfade");
-        }
     }
 
     private static void hookPipTransition(ClassLoader cl) {
@@ -1792,13 +1919,8 @@ public final class SystemUiPipHook {
         }
     }
 
-    private static void hookMenuController(ClassLoader cl, String namespace) {
+    private static void hookMenuController(Class<?> cls, String namespace) {
         try {
-            Class<?> cls = XposedHelpers.findClassIfExists(
-                    namespace + ".phone.PhonePipMenuController", cl);
-            if (cls == null) {
-                return;
-            }
             XposedBridge.hookAllMethods(cls, "attach", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     activeShell = namespace;
@@ -1851,28 +1973,38 @@ public final class SystemUiPipHook {
                             }
                         }
                     });
+            // Legacy Shell subscribes to actions only while the menu is open. A session
+            // selected after attach must also work when the user never opens that menu.
+            if (LEGACY_PIP.equals(namespace)) {
+                Class<?> media = cls.getDeclaredField("mMediaController").getType();
+                XposedHelpers.findAndHookMethod(media, "setActiveMediaController", MediaController.class,
+                        new XC_MethodHook() {
+                            @Override protected void afterHookedMethod(MethodHookParam param) {
+                                if (!LEGACY_PIP.equals(activeShell) || param.getThrowable() != null) return;
+                                Object controller = activeMenuControllerRef.get();
+                                if (getFieldValue(controller, "mMediaController") != param.thisObject) return;
+                                PipConfig cfg = getConfig();
+                                bindCompletion(controller, cfg.globalEnabled && cfg.closeOnCompletion);
+                            }
+                        });
+            }
         } catch (Throwable t) {
             XposedBridge.log(TAG + "hookMenuController error: " + t);
         }
     }
 
-    private static void hookMenuViewAnimations(ClassLoader cl, String namespace) {
+    private static boolean hookClose(Method button) {
+        if (button == null) return false;
         try {
-            Class<?> menuCls = XposedHelpers.findClassIfExists(
-                    namespace + ".phone.PipMenuView", cl);
-            if (menuCls == null) {
-                return;
-            }
             // Only the close button takes this path. Leave expand, timeout, drag-to-dismiss
             // and app-provided close actions under Shell's control.
-            XposedBridge.hookAllMethods(menuCls, "dismissPip", new XC_MethodHook() {
+            return XposedBridge.hookMethod(button, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     Object menu = param.thisObject;
                     Object controller = activeMenuControllerRef.get();
                     if (!(menu instanceof View) || getFieldValue(controller, "mPipMenuView") != menu
                             || !Integer.valueOf(1).equals(getFieldValue(menu, "mMenuState"))
                             || !getConfig().globalEnabled) return;
-                    if (!PIP2.equals(namespace)) return;
                     MediaController media = currentPipMedia(controller);
                     if (!PipWindow.canOwn(((View)menu).getContext(), controller, activePipPkg, media)) return;
                     long generation = bindPlayback(media, media.getPlaybackState(), media.getMetadata());
@@ -1881,148 +2013,148 @@ public final class SystemUiPipHook {
                         param.setResult(null);
                     }
                 }
-            });
-            boolean actions = XposedHelpers.findAndHookMethod(
-                    menuCls,
-                    "updateActionViews",
-                    int.class,
-                    Rect.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            PipConfig cfg = getConfig();
-                            if (!cfg.globalEnabled || param.thisObject == null) {
-                                return;
+            }) != null;
+        } catch (RuntimeException | LinkageError unavailable) {
+            XposedBridge.log(TAG + "Using native dismiss: " + unavailable);
+            return false;
+        }
+    }
+
+    private static boolean bindMenu(PhonePipMenu binding, String namespace) {
+        try {
+            return binding.bind(new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    PipConfig cfg = getConfig();
+                    if (!cfg.globalEnabled || param.thisObject == null) {
+                        return;
+                    }
+                    Object agObj = getFieldValue(param.thisObject, "mActionsGroup");
+                    if (agObj instanceof ViewGroup) {
+                        ViewGroup ag = (ViewGroup) agObj;
+                        int count = ag.getChildCount();
+                        for (int i = 0; i < count; i++) {
+                            View btn = ag.getChildAt(i);
+                            stripRipple(btn, 0);
+                            boolean centerPlayPause = (count == 3 && i == 1);
+                            // Use the bound action, since players can supply their own three buttons.
+                            String label = String.valueOf(btn.getContentDescription());
+                            int skipDir = 0;
+                            if (label.equals("+" + cfg.seekStepSec + "s")) skipDir = 1;
+                            if (label.equals("-" + cfg.seekStepSec + "s")) skipDir = -1;
+                            btn.setTag(TAG_SKIP_DIR, skipDir);
+                            if (centerPlayPause) {
+                                attachSpringTouch(btn, 0.80f, 3.0f, 300L);
+                            } else {
+                                attachSpringTouch(btn, 0.84f, 2.2f, 260L);
                             }
-                            Object agObj = getFieldValue(param.thisObject, "mActionsGroup");
-                            if (agObj instanceof ViewGroup) {
-                                ViewGroup ag = (ViewGroup) agObj;
-                                int count = ag.getChildCount();
-                                for (int i = 0; i < count; i++) {
-                                    View btn = ag.getChildAt(i);
-                                    stripRipple(btn, 0);
-                                    boolean centerPlayPause = (count == 3 && i == 1);
-                                    // Use the bound action, since players can supply their own three buttons.
-                                    String label = String.valueOf(btn.getContentDescription());
-                                    int skipDir = 0;
-                                    if (label.equals("+" + cfg.seekStepSec + "s")) skipDir = 1;
-                                    if (label.equals("-" + cfg.seekStepSec + "s")) skipDir = -1;
-                                    btn.setTag(TAG_SKIP_DIR, skipDir);
-                                    if (centerPlayPause) {
-                                        attachSpringTouch(btn, 0.80f, 3.0f, 300L);
-                                    } else {
-                                        attachSpringTouch(btn, 0.84f, 2.2f, 260L);
-                                    }
-                                }
+                        }
+                    }
+                    for (String fieldName : new String[]{"mDismissButton", "mSettingsButton"}) {
+                        Object btnObj = getFieldValue(param.thisObject, fieldName);
+                        if (btnObj instanceof View) {
+                            View cornerBtn = (View) btnObj;
+                            cornerBtn.setTag(TAG_SKIP_DIR, 0);
+                            stripRipple(cornerBtn, 0);
+                            attachSpringTouch(cornerBtn, 0.84f, 2.0f, 220L);
+                        }
+                    }
+                    int targetState = (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer)
+                            ? (Integer) param.args[0] : -1;
+                    if (param.thisObject instanceof ViewGroup) {
+                        ViewGroup mv = (ViewGroup) param.thisObject;
+                        if (targetState > 0) {
+                            mv.setTag(TAG_MENU_INTENDED_ACTIVE, Boolean.TRUE);
+                        } else if (targetState == 0) {
+                            mv.setTag(TAG_MENU_INTENDED_ACTIVE, Boolean.FALSE);
+                        }
+                    }
+                    Rect mr = (param.args != null && param.args.length > 1
+                            && param.args[1] instanceof Rect) ? (Rect) param.args[1] : null;
+                    applyMenuStyleLayout(param.thisObject, cfg,
+                            mr != null ? mr.width() : 0, mr != null ? mr.height() : 0, true);
+                }
+            }, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    int targetState = (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer)
+                            ? (Integer) param.args[0] : -1;
+                    if (param.thisObject instanceof ViewGroup) {
+                        if (targetState > 0) ((ViewGroup) param.thisObject).setTag(TAG_EXPANDING, null);
+                        ((ViewGroup) param.thisObject).setTag(
+                                TAG_MENU_INTENDED_ACTIVE,
+                                targetState != 0 ? Boolean.TRUE : Boolean.FALSE);
+                    }
+                    PipConfig cfg = getConfig();
+                    if (targetState > 0) lastMenu = namespace;
+                    if (cfg.globalEnabled && param.thisObject instanceof View) {
+                        // OEMs may omit USER_PRESENT after a fast unlock.
+                        if (targetState > 0 && !visualScreenReady) {
+                            visualScreenReady = PipDisplay.isVisible(((View) param.thisObject).getContext());
+                        }
+                        // A player can publish its session after entry. Let Shell match the pinned
+                        // task and current user again before it binds this menu's action listener.
+                        if (targetState > 0 && cfg.customMenuSeek && PIP2.equals(namespace)) {
+                            Object controller = activeMenuControllerRef.get();
+                            if (controller != null && getFieldValue(controller, "mPipMenuView") == param.thisObject
+                                    && extractMediaController(controller) == null) {
+                                callMethodZero(getFieldValue(controller, "mMediaController"), "onActivityPinned");
                             }
-                            for (String fieldName : new String[]{"mDismissButton", "mSettingsButton"}) {
-                                Object btnObj = getFieldValue(param.thisObject, fieldName);
-                                if (btnObj instanceof View) {
-                                    View cornerBtn = (View) btnObj;
-                                    cornerBtn.setTag(TAG_SKIP_DIR, 0);
-                                    stripRipple(cornerBtn, 0);
-                                    attachSpringTouch(cornerBtn, 0.84f, 2.0f, 220L);
-                                }
-                            }
-                            int targetState = (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer)
-                                    ? (Integer) param.args[0] : -1;
-                            if (param.thisObject instanceof ViewGroup) {
-                                ViewGroup mv = (ViewGroup) param.thisObject;
-                                if (targetState > 0) {
-                                    mv.setTag(TAG_MENU_INTENDED_ACTIVE, Boolean.TRUE);
-                                } else if (targetState == 0) {
-                                    mv.setTag(TAG_MENU_INTENDED_ACTIVE, Boolean.FALSE);
-                                }
-                            }
+                        }
+                        Object curStateObj = getFieldValue(param.thisObject, "mMenuState");
+                        // When state changes, showMenu calls updateActionViews which handles forced layout below;
+                        // when state is unchanged, ensure layout matches current bounds right away.
+                        if (curStateObj instanceof Integer && ((Integer) curStateObj) == targetState) {
                             Rect mr = (param.args != null && param.args.length > 1
                                     && param.args[1] instanceof Rect) ? (Rect) param.args[1] : null;
                             applyMenuStyleLayout(param.thisObject, cfg,
                                     mr != null ? mr.width() : 0, mr != null ? mr.height() : 0, true);
                         }
-                    }) != null;
-            boolean show = XposedHelpers.findAndHookMethod(
-                    menuCls,
-                    "showMenu",
-                    int.class,
-                    Rect.class,
-                    boolean.class,
-                    boolean.class,
-                    boolean.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            int targetState = (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer)
-                                    ? (Integer) param.args[0] : -1;
-                            if (param.thisObject instanceof ViewGroup) {
-                                if (targetState > 0) ((ViewGroup) param.thisObject).setTag(TAG_EXPANDING, null);
-                                ((ViewGroup) param.thisObject).setTag(
-                                        TAG_MENU_INTENDED_ACTIVE,
-                                        targetState != 0 ? Boolean.TRUE : Boolean.FALSE);
-                            }
-                            PipConfig cfg = getConfig();
-                            if (targetState > 0) lastMenu = namespace;
-                            if (cfg.globalEnabled && param.thisObject instanceof View) {
-                                // OEMs may omit USER_PRESENT after a fast unlock.
-                                if (targetState > 0 && !visualScreenReady) {
-                                    visualScreenReady = PipDisplay.isVisible(((View) param.thisObject).getContext());
-                                }
-                                // A player can publish its session after entry. Let Shell match the pinned
-                                // task and current user again before it binds this menu's action listener.
-                                if (targetState > 0 && cfg.customMenuSeek && PIP2.equals(namespace)) {
-                                    Object controller = activeMenuControllerRef.get();
-                                    if (controller != null && getFieldValue(controller, "mPipMenuView") == param.thisObject
-                                            && extractMediaController(controller) == null) {
-                                        callMethodZero(getFieldValue(controller, "mMediaController"), "onActivityPinned");
+                    }
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    PipConfig cfg = getConfig();
+                    int targetState = (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer)
+                            ? (Integer) param.args[0] : -1;
+                    if (cfg.globalEnabled && cfg.menuStyle == PipConstants.MENU_STYLE_IOS
+                            && targetState != 0
+                            && param.thisObject instanceof ViewGroup) {
+                        final ViewGroup mv = (ViewGroup) param.thisObject;
+                        Rect mr = (param.args != null && param.args.length > 1
+                                && param.args[1] instanceof Rect) ? (Rect) param.args[1] : null;
+                        final int mrW = (mr != null) ? mr.width() : 0;
+                        final int mrH = (mr != null) ? mr.height() : 0;
+                        applyMenuStyleLayout(mv, cfg, mrW, mrH, true);
+                        tuneMenuDuration(mv, 160);
+                        if (cfg.iosRenderMode == PipConstants.IOS_RENDER_VISUAL) {
+                            mv.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    PipConfig latest = getConfig();
+                                    if (latest.globalEnabled
+                                            && latest.menuStyle == PipConstants.MENU_STYLE_IOS
+                                            && latest.iosRenderMode == PipConstants.IOS_RENDER_VISUAL
+                                            && isMenuActiveOrShowing(mv)) {
+                                        int w = (mv.getWidth() > 0) ? 0 : mrW;
+                                        int h = (mv.getHeight() > 0) ? 0 : mrH;
+                                        applyMenuStyleLayout(mv, latest, w, h, true);
                                     }
                                 }
-                                Object curStateObj = getFieldValue(param.thisObject, "mMenuState");
-                                // When state changes, showMenu calls updateActionViews which handles forced layout below;
-                                // when state is unchanged, ensure layout matches current bounds right away.
-                                if (curStateObj instanceof Integer && ((Integer) curStateObj) == targetState) {
-                                    Rect mr = (param.args != null && param.args.length > 1
-                                            && param.args[1] instanceof Rect) ? (Rect) param.args[1] : null;
-                                    applyMenuStyleLayout(param.thisObject, cfg,
-                                            mr != null ? mr.width() : 0, mr != null ? mr.height() : 0, true);
-                                }
-                            }
+                            });
                         }
+                    }
+                }
+            });
+        } catch (RuntimeException | LinkageError unavailable) {
+            XposedBridge.log(TAG + "Cannot attach " + namespace + " menu: " + unavailable);
+            return false;
+        }
+    }
 
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            PipConfig cfg = getConfig();
-                            int targetState = (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer)
-                                    ? (Integer) param.args[0] : -1;
-                            if (cfg.globalEnabled && cfg.menuStyle == PipConstants.MENU_STYLE_IOS
-                                    && targetState != 0
-                                    && param.thisObject instanceof ViewGroup) {
-                                final ViewGroup mv = (ViewGroup) param.thisObject;
-                                Rect mr = (param.args != null && param.args.length > 1
-                                        && param.args[1] instanceof Rect) ? (Rect) param.args[1] : null;
-                                final int mrW = (mr != null) ? mr.width() : 0;
-                                final int mrH = (mr != null) ? mr.height() : 0;
-                                applyMenuStyleLayout(mv, cfg, mrW, mrH, true);
-                                tuneMenuDuration(mv, 160);
-                                if (cfg.iosRenderMode == PipConstants.IOS_RENDER_VISUAL) {
-                                    mv.post(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            PipConfig latest = getConfig();
-                                            if (latest.globalEnabled
-                                                    && latest.menuStyle == PipConstants.MENU_STYLE_IOS
-                                                    && latest.iosRenderMode == PipConstants.IOS_RENDER_VISUAL
-                                                    && isMenuActiveOrShowing(mv)) {
-                                                int w = (mv.getWidth() > 0) ? 0 : mrW;
-                                                int h = (mv.getHeight() > 0) ? 0 : mrH;
-                                                applyMenuStyleLayout(mv, latest, w, h, true);
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                    }) != null;
-            if (PIP2.equals(namespace)) pip2MenuAttached = actions && show;
-            else legacyMenuAttached = actions && show;
+    private static void hookMenuVisibility(Class<?> menuCls) {
+        try {
             try {
                 XposedHelpers.findAndHookMethod(
                         menuCls,
@@ -2125,7 +2257,7 @@ public final class SystemUiPipHook {
                     });
             XposedBridge.log(TAG + "Hooked PipMenuView spring animations, timeout & ripple suppression");
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "hookMenuViewAnimations error: " + t);
+            XposedBridge.log(TAG + "hookMenuVisibility error: " + t);
         }
     }
 
@@ -2756,13 +2888,32 @@ public final class SystemUiPipHook {
         if (value instanceof Animator) ((Animator)value).setDuration(duration);
     }
 
+    // A legacy organizer survives task changes. Check its current task before acting on
+    // a media callback or a gesture captured while the previous video was still pinned.
+    private static Object legacyTask(Object touch, Object controller) {
+        if (getFieldValue(touch, "mMenuController") != controller) return null;
+        Object organizer = getFieldValue(touch, "mPipTaskOrganizer");
+        if (!Boolean.TRUE.equals(callMethodZero(organizer, "isInPip"))) return null;
+        Object task = callMethodZero(organizer, "getTaskInfo");
+        Object token = getFieldValue(organizer, "mToken");
+        return token != null && token.equals(getFieldValue(task, "token")) ? task : null;
+    }
+
+    static Object playbackTaskToken(Object touch, Object controller, MediaController media) {
+        Object state = getFieldValue(touch, "mPipTransitionState");
+        if (state != null) return callMethodZero(state, "getPipTaskToken");
+        Object task = legacyTask(touch, controller);
+        return PipClose.matches(PipClose.owner(task), activePipPkg, media.getPackageName())
+                ? getFieldValue(task, "token") : null;
+    }
+
     private static RailGesture scrub;
     private static boolean replayingDown, drainTouch;
     private static final android.graphics.RectF scrubBounds = new android.graphics.RectF();
 
     // Shell owns the display input channel and normally converts a move into a window drag.
     // Claim only gestures starting on the visible progress rail of the current pinned task.
-    private static boolean routeTrackGesture(Object handler, MotionEvent event) {
+    private static boolean routeTrackGesture(Object handler, MotionEvent event, boolean legacy) {
         if (replayingDown || !getConfig().globalEnabled) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
@@ -2797,7 +2948,9 @@ public final class SystemUiPipHook {
             long duration = meta == null ? 0 : meta.getLong(MediaMetadata.METADATA_KEY_DURATION);
             if (playback == null || playback.getPosition() < 0 || duration <= 0 ||
                     (playback.getActions() & PlaybackState.ACTION_SEEK_TO) == 0) return false;
-            scrub = new RailGesture(menu, rail, mc, bindPlayback(mc, playback, meta), duration, event);
+            Object token = legacy ? playbackTaskToken(handler, controller, mc) : null;
+            if (legacy && token == null) return false;
+            scrub = new RailGesture(menu, rail, mc, bindPlayback(mc, playback, meta), duration, event, token);
             scrub.begin();
             return true;
         }
@@ -2815,6 +2968,7 @@ public final class SystemUiPipHook {
         final PressMotion motion;
         final MediaController mc;
         final MotionEvent down;
+        final Object legacyToken;
         final long generation, duration;
         final float width, density;
         final int slop;
@@ -2823,7 +2977,9 @@ public final class SystemUiPipHook {
         float latestX, anchorX;
         long anchor, target;
 
-        RailGesture(ViewGroup menu, View rail, MediaController mc, long generation, long duration, MotionEvent event) {
+        RailGesture(ViewGroup menu, View rail, MediaController mc, long generation, long duration,
+                MotionEvent event, Object legacyToken) {
+            this.legacyToken = legacyToken;
             this.menu = menu; this.rail = rail; this.mc = mc;
             motion = pressMotion(rail);
             this.generation = generation; this.duration = duration;
@@ -2844,7 +3000,13 @@ public final class SystemUiPipHook {
                     android.view.ViewConfiguration.getLongPressTimeout() - SystemClock.uptimeMillis()));
         }
 
+        private boolean sameTask() {
+            return legacyToken == null || legacyToken.equals(playbackTaskToken(
+                    activeTouchHandlerRef.get(), activeMenuControllerRef.get(), mc));
+        }
+
         private boolean current() {
+            if (!sameTask()) return false;
             MediaController active = currentPipMedia(activeMenuControllerRef.get());
             if (active == null || !active.getSessionToken().equals(mc.getSessionToken()) ||
                     !rail.isShown() || !Boolean.TRUE.equals(menu.getTag(TAG_MENU_INTENDED_ACTIVE))) return false;
@@ -2875,6 +3037,7 @@ public final class SystemUiPipHook {
             }
             if (!armed && (action == MotionEvent.ACTION_POINTER_DOWN ||
                     Math.hypot(latestX-down.getRawX(), e.getRawY()-down.getRawY()) > slop)) {
+                if (!sameTask()) { finish(false); return true; }
                 MotionEvent start = MotionEvent.obtain(down);
                 finish(false);
                 drainTouch = false;
@@ -3209,8 +3372,9 @@ public final class SystemUiPipHook {
             Object bound = getFieldValue(menu, "mController");
             if (bound != null && bound != controller) return ControlSource.UNKNOWN;
             Object transition = getFieldValue(controller, "mPipTransitionState");
-            if (!owner.equals(PipClose.owner(callMethodZero(transition, "getPipTaskInfo"))))
-                return ControlSource.UNKNOWN;
+            Object task = transition != null ? callMethodZero(transition, "getPipTaskInfo")
+                    : legacyTask(activeTouchHandlerRef.get(), controller);
+            if (!owner.equals(PipClose.owner(task))) return ControlSource.UNKNOWN;
             Object actions = getFieldValue(menu, "mActions");
             Object group = getFieldValue(menu, "mActionsGroup");
             if (!(actions instanceof List) || !(group instanceof ViewGroup)) return ControlSource.UNKNOWN;
@@ -3407,6 +3571,7 @@ public final class SystemUiPipHook {
                     }
                 }
                 Field field = target.getClass().getDeclaredField(name);
+                if (this == CORNERS && Modifier.isFinal(field.getModifiers())) return;
                 field.setAccessible(true);
                 Object original = field.get(target);
                 if (value.equals(original)) return;

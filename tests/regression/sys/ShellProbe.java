@@ -8,6 +8,7 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.util.Size;
+import android.view.SurfaceControl;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -18,11 +19,15 @@ import com.local.colorpip.core.PipConstants;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import de.robv.android.xposed.XSharedPreferences;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -265,6 +270,67 @@ public class ShellProbe {
     }
     static class Second extends Legacy {
         Object mPipTransitionState = this;
+    }
+
+    static class RadiusHelper {
+        private int mCornerRadius = 9;
+    }
+
+    static class LegacyOrganizer extends Legacy {
+        final RadiusHelper mSurfaceTransactionHelper = new RadiusHelper();
+        final SurfaceControl leash = new SurfaceControl.Builder().setName("legacy-pip").build();
+        SurfaceControl getSurfaceControl() { return leash; }
+    }
+
+    @Implements(SurfaceControl.Transaction.class)
+    public static class CornerTransaction {
+        @RealObject SurfaceControl.Transaction transaction;
+        static SurfaceControl target;
+        static float radius;
+        static int applies;
+        @Implementation public SurfaceControl.Transaction setCornerRadius(SurfaceControl surface, float px) {
+            target = surface;
+            radius = px;
+            return transaction;
+        }
+        @Implementation public void apply() { applies++; }
+    }
+
+    @Test @Config(shadows = CornerTransaction.class)
+    public void legacyLiveCornerUpdatesPinnedSurfaceAndRestoresNativeRadius() throws Exception {
+        Method live = HOOK.getDeclaredMethod("applyLiveConfigUpdate", String.class);
+        live.setAccessible(true);
+        Legacy handler = new Legacy();
+        LegacyOrganizer organizer = new LegacyOrganizer();
+        handler.mPipTaskOrganizer = organizer;
+        boolean readable = XSharedPreferences.readable;
+        java.util.Map<String, ?> values = XSharedPreferences.values;
+        try {
+            XSharedPreferences.readable = true;
+            XSharedPreferences.values = java.util.Map.of(PipConstants.KEY_GLOBAL_ENABLED, true,
+                    PipConstants.KEY_CORNER_RADIUS_DP, 32);
+            set("cachedConfig", PipConfig.defaults());
+            set("activeTouchHandlerRef", new WeakReference<>(handler));
+            CornerTransaction.applies = 0;
+            live.invoke(null, PipConstants.KEY_CORNER_RADIUS_DP);
+            assertSame(organizer.leash, CornerTransaction.target);
+            assertEquals(Math.round(32 * context.getResources().getDisplayMetrics().density),
+                    CornerTransaction.radius, 0f);
+            assertEquals(organizer.mSurfaceTransactionHelper.mCornerRadius, CornerTransaction.radius, 0f);
+            assertEquals(1, CornerTransaction.applies);
+            XSharedPreferences.values = java.util.Map.of(PipConstants.KEY_GLOBAL_ENABLED, false);
+            live.invoke(null, PipConstants.KEY_GLOBAL_ENABLED);
+            assertEquals(9f, CornerTransaction.radius, 0f);
+            assertEquals(9, organizer.mSurfaceTransactionHelper.mCornerRadius);
+            assertEquals(2, CornerTransaction.applies);
+            organizer.pinned = false;
+            live.invoke(null, PipConstants.KEY_CORNER_RADIUS_DP);
+            assertEquals(2, CornerTransaction.applies);
+        } finally {
+            XSharedPreferences.values = values;
+            XSharedPreferences.readable = readable;
+            organizer.leash.release();
+        }
     }
 
     @Test public void liveUpdateUsesActiveShell() throws Exception {

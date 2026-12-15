@@ -14,7 +14,7 @@
     <string name="diag_actual">Only the full version name and version code in this SystemUI response are used for comparison.</string>
     <string name="diag_missing">SystemUI responded without complete version or runtime information.</string>
     <string name="diag_prefs">SystemUI cannot read preferences. Check module access and sync settings.</string>
-    <string name="diag_unsupported">The PiP interface is not supported on this system. Include the system version in your feedback.</string>
+    <string name="diag_unsupported">SystemUI loaded the module, but its PiP menu did not match. Include component versions from Active versions and your OS build in feedback.</string>
     <string name="diag_read_only">Checking again reads current status without restarting SystemUI or the device.</string>
     <string name="diag_repair">Detailed checks and repairs</string>
     <string name="diag_feedback">Playback and feedback</string>

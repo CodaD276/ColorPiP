@@ -45,7 +45,8 @@ public final class ConfigSignals {
     }
 
     public static void ping(Context context, BroadcastReceiver result, Handler handler) {
-        Intent ping = new Intent(PipConstants.ACTION_DIAG_PING).setPackage(PipConstants.SYSTEMUI_PACKAGE);
+        Intent ping = new Intent(PipConstants.ACTION_DIAG_PING).setPackage(PipConstants.SYSTEMUI_PACKAGE)
+                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND);
         ordered(context, ping, result, handler);
     }
 

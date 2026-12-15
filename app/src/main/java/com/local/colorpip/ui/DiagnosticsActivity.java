@@ -2,7 +2,6 @@ package com.local.colorpip.ui;
 
 import android.app.AppOpsManager;
 import android.app.PictureInPictureParams;
-import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -41,7 +40,6 @@ import com.local.colorpip.core.ModuleStatus;
 import com.local.colorpip.core.PipConfig;
 import com.local.colorpip.core.PipConstants;
 import com.local.colorpip.core.ProcessProbe;
-import com.local.colorpip.core.ConfigSignals;
 import com.local.colorpip.core.ShellRepairHelper;
 import com.local.colorpip.core.PrefsStore;
 
@@ -79,13 +77,12 @@ public class DiagnosticsActivity extends AppearanceActivity {
         host.startActivity(new Intent(host, DiagnosticsActivity.class).putExtra(EXTRA_PAGE, FEEDBACK));
     }
 
-    static final long PING_TIMEOUT_MS = 1500L;
     static final long SCAN_TIMEOUT_MS = 2500L;
     private static final int REQ_EXPORT_LOG = 4001;
 
     static final class DiagReport {
         boolean selfHook;
-        boolean worldReadable;
+        Boolean worldReadable;
         boolean sysServerLiveProbe;
         boolean sysServerLogActive;
         SystemUiStatus systemUi = SystemUiStatus.OFFLINE;
@@ -93,57 +90,45 @@ public class DiagnosticsActivity extends AppearanceActivity {
         boolean sysUiAlive;
         int sysUiVersionCode;
         String sysUiVersionName = "";
-        boolean sysUiPrefsReadable;
-        boolean sysUiShellSupported;
-        Boolean expandSupported, menuUsed;
+        Boolean sysUiPrefsReadable, sysUiShellSupported, sysUiG2Ready;
+        Boolean expandSupported, menuAttached, menuUsed, customCloseSupported;
         String sysUiShellRuntime = "";
-        boolean sysUiG2Ready;
+        String systemUiPackage = "?", launcherPackage = "?";
         String lspFilteredLogs = "";
         final List<AppDiagItem> appItems = new ArrayList<>();
         final LinkedHashMap<String, ProcessProbe.Reply> processes = new LinkedHashMap<>();
-        int appLookupError, systemError;
+        int appLookupError;
 
         ControlSource controls = ControlSource.UNKNOWN;
 
         int systemLabel() {
-            return systemError == 0 ? systemUi.label : systemError;
+            return systemUi.label;
         }
 
-        // Deliberately independent of the full report, package masking and arbitrary log text.
         String feedback() {
-            String version = sysUiAlive && sysUiVersionName.matches("[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}(-rc\\.[0-9]{1,3})?")
-                    ? sysUiVersionName : "?";
-            String code = sysUiAlive && sysUiVersionCode > 0 ? Integer.toString(sysUiVersionCode) : "?";
-            ProcessProbe.Reply server = processes.get(DiagnosticEvidence.FRAMEWORK);
-            boolean failed = server != null && server.state == ProcessProbe.State.REPLIED && !server.ready;
-            return "ColorPiP " + PipConstants.MODULE_VERSION_NAME + " (" + PipConstants.MODULE_VERSION_CODE + ")"
-                    + "\nAndroid API " + Build.VERSION.SDK_INT
-                    + "\nSystemUI " + version + " (" + code + ") · " + systemUi.name()
-                    + "\nFramework " + (failed ? "NOT_READY" : sysServerLiveProbe ? "PROBE_OK" : sysServerLogActive ? "HISTORY" : "UNKNOWN")
-                    + "\nControls " + controls.name();
+            return DiagnosticEvidence.feedback(this);
         }
 
         void readSystemUi(boolean success, Bundle extras) {
-            systemUi = SystemUiStatus.from(success, extras);
-            sysUiAlive = systemUi != SystemUiStatus.OFFLINE;
-            controls = sysUiAlive ? ControlSource.parse(extras.getString(ControlSource.KEY)) : ControlSource.UNKNOWN;
-            if (!sysUiAlive) {
-                expandSupported = menuUsed = null;
-                sysUiVersionName = sysUiShellRuntime = "";
-                sysUiVersionCode = 0;
-                optics = null;
-                sysUiShellSupported = sysUiPrefsReadable = sysUiG2Ready = false;
-                return;
-            }
-            optics = extras.getString("optics_status");
-            sysUiVersionCode = extras.getInt("version_code", 0);
-            sysUiVersionName = extras.getString("version_name", "").trim();
-            sysUiPrefsReadable = extras.getBoolean("prefs_readable", false);
-            sysUiShellSupported = extras.getBoolean("shell_supported", extras.getBoolean("pip2_ready"));
-            expandSupported = extras.containsKey("expand_supported") ? extras.getBoolean("expand_supported") : null;
-            menuUsed = extras.containsKey("menu_used") ? extras.getBoolean("menu_used") : null;
-            sysUiShellRuntime = extras.getString("shell_runtime", "");
-            sysUiG2Ready = extras.getBoolean("g2_ready", false);
+            readSystemUi(SystemUiStatus.from(success, extras), extras);
+        }
+
+        void readSystemUi(SystemUiStatus status, Bundle extras) {
+            systemUi = status;
+            sysUiAlive = extras != null && status != SystemUiStatus.OFFLINE;
+            Bundle data = sysUiAlive ? extras : Bundle.EMPTY;
+            controls = ControlSource.parse(data.getString(ControlSource.KEY));
+            optics = data.getString("optics_status");
+            sysUiVersionCode = data.getInt("version_code", 0);
+            sysUiVersionName = data.getString("version_name", "").trim();
+            sysUiPrefsReadable = SystemUiStatus.flag(data, "prefs_readable");
+            sysUiShellSupported = SystemUiStatus.shellSupported(data);
+            expandSupported = SystemUiStatus.flag(data, "expand_supported");
+            menuAttached = SystemUiStatus.flag(data, "menu_attached");
+            menuUsed = SystemUiStatus.flag(data, "menu_used");
+            customCloseSupported = SystemUiStatus.flag(data, "custom_close_supported");
+            sysUiShellRuntime = SystemUiStatus.engine(data);
+            sysUiG2Ready = SystemUiStatus.flag(data, "g2_ready");
         }
     }
 
@@ -607,7 +592,6 @@ public class DiagnosticsActivity extends AppearanceActivity {
 
     private final class Scan {
         final DiagReport report = new DiagReport();
-        final Runnable systemTimeout = () -> finishSystem(false, null, R.string.diag_timeout);
         final Runnable deadline = this::publish;
         boolean systemDone, localDone;
         int pending;
@@ -620,27 +604,16 @@ public class DiagnosticsActivity extends AppearanceActivity {
             report.appLookupError = R.string.diag_targets_timeout;
             report.selfHook = ModuleStatus.isSelfHookActive();
             mainHandler.postDelayed(deadline, SCAN_TIMEOUT_MS);
-            mainHandler.postDelayed(systemTimeout, PING_TIMEOUT_MS);
-            try {
-                ConfigSignals.ping(DiagnosticsActivity.this, new BroadcastReceiver() {
-                    @Override public void onReceive(Context context, Intent intent) {
-                        finishSystem(getResultCode() == RESULT_OK, getResultExtras(false), 0);
-                    }
-                }, mainHandler);
-            } catch (RuntimeException | LinkageError unavailable) {
-                finishSystem(false, null, R.string.diag_unavailable);
-            }
+            SystemUiStatus.query(DiagnosticsActivity.this, mainHandler, this::finishSystem);
             query(DiagnosticEvidence.FRAMEWORK);
             query(DiagnosticEvidence.LAUNCHER);
             executor.execute(this::readLocal);
         }
 
-        private void finishSystem(boolean success, Bundle data, int reason) {
+        private void finishSystem(SystemUiStatus status, Bundle data) {
             if (!active() || systemDone) return;
             systemDone = true;
-            mainHandler.removeCallbacks(systemTimeout);
-            report.readSystemUi(success, data);
-            report.systemError = reason;
+            report.readSystemUi(status, data);
             checkDone();
         }
 
@@ -655,16 +628,27 @@ public class DiagnosticsActivity extends AppearanceActivity {
             });
         }
 
+        private String installedVersion(String pkg) {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(pkg, 0);
+                return (info.versionName == null ? "?" : info.versionName) + " (" + info.getLongVersionCode() + ")";
+            } catch (PackageManager.NameNotFoundException | SecurityException unavailable) {
+                return "?";
+            }
+        }
+
         private void readLocal() {
             // Never hand the worker a report that the UI may already have published.
             boolean readable = prefsStore.isWorldReadable();
             boolean probe = probeSystemServerActive();
+            String systemUi = installedVersion(PipConstants.SYSTEMUI_PACKAGE);
+            String launcher = installedVersion(DiagnosticEvidence.LAUNCHER);
             List<AppDiagItem> items = new ArrayList<>();
             try {
                 collectTargetAppsStatus(items);
-                mainHandler.post(() -> onTargets(readable, probe, items));
+                mainHandler.post(() -> onTargets(systemUi, launcher, readable, probe, items));
             } catch (RuntimeException unavailable) {
-                mainHandler.post(() -> onTargets(readable, probe, null));
+                mainHandler.post(() -> onTargets(systemUi, launcher, readable, probe, null));
             }
             String logs = ShellRepairHelper.readFilteredLsposedLogs(45);
             mainHandler.post(() -> {
@@ -676,8 +660,11 @@ public class DiagnosticsActivity extends AppearanceActivity {
             });
         }
 
-        private void onTargets(boolean readable, boolean probe, List<AppDiagItem> items) {
+        private void onTargets(String systemUi, String launcher, boolean readable, boolean probe,
+                List<AppDiagItem> items) {
             if (!active()) return;
+            report.systemUiPackage = systemUi;
+            report.launcherPackage = launcher;
             report.worldReadable = readable;
             report.sysServerLiveProbe = probe;
             report.appLookupError = items == null ? R.string.diag_targets_unavailable : 0;
@@ -696,8 +683,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
             if (!active()) return;
             activeScan = null;
             mainHandler.removeCallbacks(deadline);
-            mainHandler.removeCallbacks(systemTimeout);
-            if (!systemDone) report.systemError = R.string.diag_timeout;
+            if (!systemDone) report.systemUi = SystemUiStatus.TIMEOUT;
             if (pending != 0) {
                 ProcessProbe.Reply timeout = new ProcessProbe.Reply(ProcessProbe.State.TIMEOUT, "", 0, false);
                 report.processes.replaceAll((pkg, reply) -> reply == null ? timeout : reply);
@@ -827,8 +813,10 @@ public class DiagnosticsActivity extends AppearanceActivity {
     private int statusExplanation(SystemUiStatus result) {
         switch (result) {
             case READY: return R.string.diag_matching;
-            case VERSION_MISMATCH: return R.string.version_pending_hint;
-            case OFFLINE: return R.string.systemui_no_reply;
+            case VERSION_MISMATCH: return R.string.diag_reload_ui;
+            case OFFLINE: return R.string.diag_retry_ui;
+            case TIMEOUT: return R.string.diag_timeout_ui;
+            case UNAVAILABLE: return R.string.diag_dispatch_ui;
             case UNKNOWN: return R.string.diag_missing;
             case UNREADABLE: return R.string.diag_prefs;
             case UNSUPPORTED: return R.string.diag_unsupported;
@@ -847,7 +835,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         currentReport = r;
         DiagnosticEvidence evidence = new DiagnosticEvidence(this, r);
         evidenceCard.setVisibility(View.VISIBLE);
-        boolean l1Ok = r.selfHook && r.worldReadable;
+        boolean l1Ok = Boolean.TRUE.equals(r.worldReadable);
         PipConfig cfg = prefsStore.getGlobalConfig();
         boolean l2Needed = cfg.globalEnabled && (cfg.unlockAspectRatio || hasAnyFallbackPip(r));
         boolean partial = evidence.readinessUnknown || cfg.unlockAspectRatio && evidence.aspectFallback
@@ -884,7 +872,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
 
         boolean showCode = mismatch && r.sysUiVersionCode != PipConstants.MODULE_VERSION_CODE;
         String running = r.sysUiAlive ? versionText(r.sysUiVersionName, r.sysUiVersionCode, showCode)
-                : getString(R.string.offline);
+                : getString(r.systemLabel());
         summarySubtitleView.setText(getString(R.string.diag_summary,
                 r.sysUiAlive ? running : "Android " + Build.VERSION.RELEASE));
         versionComparison.removeAllViews();
@@ -898,8 +886,9 @@ public class DiagnosticsActivity extends AppearanceActivity {
         addVersion(versions, R.string.version_installed,
                 versionText(PipConstants.MODULE_VERSION_NAME, PipConstants.MODULE_VERSION_CODE, showCode), false);
         addVersion(versions, R.string.diag_running, running, !l3Fresh && cfg.globalEnabled);
-        int explanation = l3Fresh && changed ? R.string.diag_reload_affected : statusExplanation(r.systemUi);
-        String message = getString(cfg.globalEnabled ? explanation : R.string.disabled);
+        String message = getString(!cfg.globalEnabled ? R.string.disabled
+                : l3Fresh && changed ? R.string.diag_reload_affected : statusExplanation(r.systemUi));
+        if (cfg.globalEnabled && changed) message += "\n" + evidence.reloadAdvice(this);
         versionReason.setText(warn && issues > 1 ? message + " · " + issueCount : message);
         topologyContainer.bind(r, evidence, running, cfg.globalEnabled);
 
@@ -917,10 +906,11 @@ public class DiagnosticsActivity extends AppearanceActivity {
         repairs.addView(environment);
 
         // Layer 1: Module & Cross-process Config Base
-        String l1Status = l1Ok ? getString(R.string.active) : (r.selfHook ? getString(R.string.restricted) : getString(R.string.inactive));
+        String l1Status = getString(r.worldReadable == null ? R.string.unconfirmed
+                : l1Ok ? R.string.ok : R.string.restricted);
         int l1Color = l1Ok ? palette.systemGreen : palette.systemOrange;
-        String l1Detail = getString(R.string.self_hook) + (r.selfHook ? getString(R.string.ok) : getString(R.string.self_hook_missing))
-                + getString(R.string.readability) + (r.worldReadable ? getString(R.string.ok) : getString(R.string.limited));
+        String l1Detail = (r.selfHook ? getString(R.string.self_hook) + getString(R.string.ok)
+                : getString(R.string.diag_self_optional)) + getString(R.string.readability) + l1Status;
         addTopologyNode(
                 "L1",
                 getString(R.string.module_and_settings),
@@ -978,30 +968,30 @@ public class DiagnosticsActivity extends AppearanceActivity {
 
         addFlowConnector(getString(R.string.framework_connector));
 
-        // Layer 3: SystemUI PiP2
+        // Layer 3: SystemUI PiP or PiP2
         String l3Status = l3Fresh ? getString(R.string.online_version) + r.sysUiVersionName : getString(r.systemLabel());
         int l3Color = l3Fresh ? palette.systemGreen : palette.systemOrange;
-        boolean highlightRestart = mismatch || r.systemUi == SystemUiStatus.OFFLINE;
         StringBuilder l3Detail = new StringBuilder();
         if (r.sysUiAlive) {
             l3Detail.append(getString(R.string.pip_engine)).append(r.sysUiShellRuntime.isEmpty()
-                            ? (r.sysUiShellSupported ? getString(R.string.system_starting) : getString(R.string.unsupported_build))
-                            : r.sysUiShellRuntime)
-                    .append(getString(R.string.g2_support)).append(r.sysUiG2Ready ? getString(R.string.available) : getString(R.string.basic_corners))
-                    .append(getString(R.string.sysui_settings)).append(r.sysUiPrefsReadable ? getString(R.string.ok) : getString(R.string.unconfirmed))
-                    .append(getString(R.string.render_summary)).append(opticsLabel(r.optics));
-        } else {
-            l3Detail.append(getString(R.string.no_reply_prefix)).append(PipConstants.MODULE_VERSION_NAME).append(getString(R.string.no_reply_suffix))
-                    .append(getString(R.string.reload_hint));
+                            ? getString(R.string.unknown) : r.sysUiShellRuntime)
+                    .append(getString(R.string.g2_support)).append(getString(r.sysUiG2Ready == null ? R.string.unknown
+                            : r.sysUiG2Ready ? R.string.available : R.string.basic_corners))
+                    .append(getString(R.string.sysui_settings)).append(getString(r.sysUiPrefsReadable == null
+                            ? R.string.unconfirmed : r.sysUiPrefsReadable ? R.string.ok : R.string.not_readable))
+                    .append(getString(R.string.render_summary)).append(opticsLabel(r.optics))
+                    .append('\n').append(evidence.menuCapabilities);
+            if (!l3Fresh) l3Detail.append('\n');
         }
+        if (!l3Fresh) l3Detail.append(getString(statusExplanation(r.systemUi)));
         addTopologyNode(
                 "L3",
-                getString(R.string.systemui_layer),
+                getString(R.string.diag_ui_layer),
                 l3Status,
                 l3Color,
                 l3Detail.toString(),
                 getString(R.string.restart_sysui),
-                highlightRestart,
+                mismatch,
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -1316,6 +1306,8 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 .append(" | Android ").append(Build.VERSION.RELEASE)
                 .append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n");
         DisplayMetrics dm = getResources().getDisplayMetrics();
+        sb.append("Installed SystemUI: ").append(r.systemUiPackage)
+                .append(" | Launcher: ").append(r.launcherPackage).append('\n');
         sb.append("Display: ").append(dm.widthPixels).append('x').append(dm.heightPixels)
                 .append(" density=").append(dm.density).append('\n');
 
@@ -1329,7 +1321,9 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 .append(", ShellSupported=").append(r.sysUiShellSupported)
                 .append(", ShellRuntime=").append(r.sysUiShellRuntime)
                 .append(", G2Corner=").append(r.sysUiG2Ready)
-                .append(", SysUIPrefs=").append(r.sysUiPrefsReadable).append('\n');
+                .append(", SysUIPrefs=").append(r.sysUiPrefsReadable)
+                .append(", MenuAttached=").append(r.menuAttached).append(", MenuUsed=").append(r.menuUsed)
+                .append(", CustomClose=").append(r.customCloseSupported).append('\n');
         sb.append("L4 TargetApps:\n");
         DiagnosticNames names = new DiagnosticNames(maskThirdPartyPkgs);
         sb.append("SystemUI=").append(r.systemUi).append(" optics=").append(names.mask(opticsLabel(r.optics))).append('\n');
@@ -1422,23 +1416,27 @@ public class DiagnosticsActivity extends AppearanceActivity {
     private void showVersions(DiagReport r) {
         DiagnosticEvidence evidence = new DiagnosticEvidence(this, r);
         String runtime = r.sysUiAlive ? versionText(r.sysUiVersionName, r.sysUiVersionCode, true)
-                : getString(R.string.offline);
-        new StudioSheet(this, palette, getString(R.string.active_versions))
+                : getString(r.systemLabel());
+        StudioSheet sheet = new StudioSheet(this, palette, getString(R.string.active_versions))
                 .note(getString(R.string.same_installed) + " · "
                         + versionText(PipConstants.MODULE_VERSION_NAME, PipConstants.MODULE_VERSION_CODE, true))
-                .note("SystemUI · " + runtime + "\n" + getString(r.systemLabel()))
+                .note("SystemUI · " + runtime + (r.sysUiAlive ? "\n" + getString(r.systemLabel()) : ""))
                 .note(getString(R.string.diag_process_pair, evidence.framework, evidence.launcher))
-                .note(getString(R.string.diag_player) + "\n" + evidence.playerDetails)
-                .note(getString(R.string.diag_scope))
-                .show();
+                .note(getString(R.string.diag_player) + "\n" + evidence.playerDetails);
+        sheet.note(getString(R.string.diag_component_versions, r.systemUiPackage, r.launcherPackage));
+        if (r.systemUi != SystemUiStatus.READY) sheet.note(getString(statusExplanation(r.systemUi)));
+        String advice = evidence.reloadAdvice(this);
+        if (!advice.isEmpty()) sheet.note(advice);
+        sheet.note(getString(R.string.diag_scope)).show();
     }
 
     private void showControls(DiagReport r) {
         int description = r.controls == ControlSource.COLORPIP ? R.string.source_own
                 : r.controls == ControlSource.PLAYER ? R.string.source_player : R.string.source_unknown;
-        new StudioSheet(this, palette, getString(R.string.source_controls))
-                .note(getString(description))
-                .note(getString(R.string.render_summary).trim() + " "
+        StudioSheet sheet = new StudioSheet(this, palette, getString(R.string.source_controls))
+                .note(getString(description));
+        if (r.sysUiAlive) sheet.note(DiagnosticEvidence.menuCapabilities(this, r));
+        sheet.note(getString(R.string.render_summary).trim() + " "
                         + (r.sysUiAlive && r.optics != null ? opticsLabel(r.optics) : getString(R.string.unknown)))
                 .note(getString(R.string.source_at_scan))
                 .show();

@@ -42,6 +42,22 @@ final class PipReturn {
                 intent.getData() != null || intent.getSelector() != null, intent.getFlags());
     }
 
+    static boolean biliMain(String pkg, String cls) {
+        return "tv.danmaku.bili.MainActivityV2".equals(cls) && PipConstants.isBiliFamilyPackage(pkg);
+    }
+
+    // ColorOS media cards can start MAIN with NEW_TASK alone. Match the icon's
+    // task reuse before ActivityStarter reads the flags, never rewrite a route.
+    static void prepareCardLaunch(Intent intent, String caller) {
+        if (!PipConstants.SYSTEMUI_PACKAGE.equals(caller) || intent == null
+                || intent.getFlags() != Intent.FLAG_ACTIVITY_NEW_TASK
+                || !Intent.ACTION_MAIN.equals(intent.getAction())
+                || !intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.getCategories().size() != 1
+                || intent.getData() != null || intent.getType() != null || intent.getSelector() != null
+                || intent.getClipData() != null || intent.getExtras() != null) return;
+        intent.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+    }
+
     static boolean shellLaunch(int uid, String callingPackage) {
         return (uid == 0 || uid == 2000) && "com.android.shell".equals(callingPackage);
     }
@@ -99,7 +115,10 @@ final class PipReturn {
         queue.post(() -> {
             try {
                 // The trusted shell also drives the standard MAIN/LAUNCHER regression probe.
-                if (!shellLaunch(caller, callingPackage)) {
+                if (PipConstants.SYSTEMUI_PACKAGE.equals(callingPackage)
+                        && biliMain(component.getPackageName(), component.getClassName())) {
+                    if (context.getPackageManager().getPackageUid(callingPackage, 0) != caller) return;
+                } else if (!shellLaunch(caller, callingPackage)) {
                     ResolveInfo home = context.getPackageManager().resolveActivity(
                             new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
                             PackageManager.MATCH_DEFAULT_ONLY);
@@ -108,7 +127,7 @@ final class PipReturn {
                 }
                 context.sendBroadcast(signal);
                 android.util.Log.d("ColorPiPReturn", "Launcher task reused");
-            } catch (RuntimeException unavailable) {
+            } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
                 XposedBridge.log("[ColorPiP] Could not relay launcher return");
             }
         });

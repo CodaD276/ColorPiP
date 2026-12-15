@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_motion_ready">增强入窗动画可用</string>
+    <string name="diag_motion_stock">使用系统入窗动画</string>
+    <string name="diag_menu_missing">未接入小窗菜单接口。</string>
+    <string name="diag_menu_unknown">本次应答未确认小窗菜单是否已接入。</string>
+    <string name="diag_menu_attached">已接入小窗菜单，未返回调用记录。</string>
+    <string name="diag_close_ready">增强关窗可用。</string>
+    <string name="diag_close_stock">使用系统关窗，返回时的页面和进度由播放器决定。</string>
+    <string name="diag_self_optional">ColorPiP 自身检测未启用。此项可选，SystemUI 会单独检测。</string>
+    <string name="diag_ui_layer">系统界面层 (SystemUI)</string>
+    <string name="diag_reload_ui">SystemUI 运行的版本与安装包不同。请先保存工作，方便时重载系统界面后再检测，无需卸载 ColorPiP。</string>
+    <string name="diag_reload_framework">系统框架 · 请先保存工作，再按当前 Root 环境支持的方式重载系统。仅重载系统界面无法更新框架。</string>
+    <string name="diag_reload_launcher">系统桌面 · 请在方便时重载桌面后再检测。</string>
+    <string name="diag_reload_player">视频应用 · 请先保存进度，完全退出版本不符的播放器后重新打开。</string>
+    <string name="diag_retry_ui">未收到 SystemUI 的模块应答。请在 LSPosed 中核对「系统界面」作用域。首次安装或更新后，请在系统界面重载后再检测。</string>
+    <string name="diag_timeout_ui">SystemUI 未在规定时间内应答，运行版本待确认。请等系统稳定后再检测。</string>
+    <string name="diag_dispatch_ui">未能发起 SystemUI 检测，模块状态待确认。请稍后重试。</string>
+    <string name="legacy_size_note">当前使用旧版画中画，尺寸由系统管理。此设置会保留，切换到 PiP2 后生效。</string>
+    <string name="legacy_gestures">当前使用旧版画中画。双击由系统处理，无法通过模块禁止拖到底部关闭。相关设置会保留。</string>
+    <string name="legacy_return">点击桌面图标返回视频的行为由系统和播放器决定。</string>
+    <string name="diag_component_versions">已安装的系统组件\nSystemUI　%1$s\n系统桌面　%2$s</string>
+</resources>

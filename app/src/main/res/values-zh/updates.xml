@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_check">"检查更新"</string>
+    <string name="update_source">"自动选线 · Cloudflare 判断出口地区，中国大陆优先 GH-Proxy"</string>
+    <string name="update_checking">"正在查询正式版…"</string>
+    <string name="update_available">"发现新版本"</string>
+    <string name="update_current">"已是最新正式版"</string>
+    <string name="update_ahead">"当前版本高于最新正式版"</string>
+    <string name="update_versions">"已安装　%1$s\n最新正式版　%2$s"</string>
+    <string name="update_download">"在浏览器中下载 APK"</string>
+    <string name="update_page">"查看 GitHub 发布页"</string>
+    <string name="update_copy_page">"复制发布页链接"</string>
+    <string name="update_copy_apk">"复制下载链接"</string>
+    <string name="update_copied">"已复制到剪贴板"</string>
+    <string name="update_limited">"当前线路请求过于频繁。请稍后再试或切换线路。"</string>
+    <string name="update_timeout">"连接超时。请检查网络连接，或直接查看发布页。"</string>
+    <string name="update_network">"暂时无法连接更新服务。请检查网络，或打开发布页。"</string>
+    <string name="update_invalid">"无法核对版本信息，请前往官方发布页查看。"</string>
+    <string name="update_missing">"暂时无法确认匹配的安装包。请切换线路重试，或前往官方发布页核对附件。"</string>
+    <string name="update_no_summary">"请前往发布页查看更新内容。"</string>
+    <string name="update_no_browser">"无法打开链接"</string>
+    <string name="update_denied">"当前线路拒绝访问。请切换线路或查看发布页。"</string>
+    <string name="update_retry">"预计可在 %1$s 后重试（本地时间）。"</string>
+    <string name="update_unconfirmed">"仅获取到镜像记录"</string>
+    <string name="update_proxy_versions">"已安装　%1$s\n镜像记录　%2$s"</string>
+    <string name="update_proxy_only">"GH-Proxy · 无法向 GitHub 核对，镜像记录可能过期。"</string>
+    <string name="update_proxy_ok">"GH-Proxy · 版本号与 GitHub 一致"</string>
+    <string name="update_web">"GitHub 官方发布页"</string>
+    <string name="update_official">"GitHub 官方接口"</string>
+    <string name="update_cache">"%1$s · 近 2 分钟内的查询结果"</string>
+    <string name="update_web_reset">"已从发布页获取结果。可于 %1$s 后重试接口。"</string>
+    <string name="update_third_party">"GH-Proxy 为第三方加速服务。请直接覆盖安装，遇到签名冲突时不要卸载原版。"</string>
+    <string name="update_download_mirror">"经 GH-Proxy 下载 APK"</string>
+    <string name="update_download_official">"从 GitHub 官方下载 APK"</string>
+    <string name="update_try_official">"改用 GitHub 官方线路检查"</string>
+    <string name="update_try_mirror">"改用 GH-Proxy 镜像检查"</string>
+</resources>

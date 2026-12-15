@@ -628,7 +628,7 @@ public final class NativePipBridgeHook {
             return output instanceof SurfaceView && output.isShown()
                     && AppPipHook.hasRecentFrameOn(((SurfaceView)output).getHolder().getSurface(), 1500L);
         }
-        if (PipConstants.isBiliFamilyPackage(targetPkg) && PipConstants.isPlayerActivityName(name)) return true;
+        if (PipConstants.isBiliFamilyPackage(targetPkg) && PipConstants.isPlayerActivity(targetPkg, act.getClass().getName())) return true;
         if (!config.fallbackNativePip) return false;
         View content = act.findViewById(android.R.id.content);
         return findLargestVideoView(content) != null && isPlaybackActive(act);

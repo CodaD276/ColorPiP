@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_motion_ready">Custom PiP entry available</string>
+    <string name="diag_motion_stock">Using the system PiP animation</string>
+    <string name="diag_menu_missing">The PiP menu hook did not attach.</string>
+    <string name="diag_menu_unknown">The reply did not confirm the PiP menu hook.</string>
+    <string name="diag_menu_attached">The PiP menu hook is attached. No usage information was returned.</string>
+    <string name="diag_close_ready">Enhanced close is available.</string>
+    <string name="diag_close_stock">The system closes this window. The player decides where to resume.</string>
+    <string name="diag_self_optional">The optional ColorPiP self-check is inactive. SystemUI is checked separately.</string>
+    <string name="diag_ui_layer">System UI (SystemUI)</string>
+    <string name="diag_reload_ui">SystemUI is running a different build. Save your work, reload SystemUI when convenient and check again. Keep ColorPiP installed.</string>
+    <string name="diag_reload_framework">Framework · Save your work and use a system reload method supported by your root setup. Reloading SystemUI alone cannot update the framework.</string>
+    <string name="diag_reload_launcher">Launcher · Reload your launcher when convenient, then check again.</string>
+    <string name="diag_reload_player">Video player · Save your progress, fully close the affected player and reopen it.</string>
+    <string name="diag_retry_ui">No module reply from SystemUI. Check the System UI scope in LSPosed. After installing or updating, check again once SystemUI has reloaded.</string>
+    <string name="diag_timeout_ui">SystemUI did not reply in time. Wait for the system to settle and check again. Its running version remains unconfirmed.</string>
+    <string name="diag_dispatch_ui">Could not start the SystemUI check. Try again later. The module status is unknown.</string>
+    <string name="legacy_size_note">The current PiP engine manages window size. Your preference is saved for PiP2.</string>
+    <string name="legacy_gestures">The current PiP engine handles double taps and drag-to-dismiss. Your choices are saved for PiP2.</string>
+    <string name="legacy_return">The system and player decide what opens when you tap the launcher icon.</string>
+    <string name="diag_component_versions">Installed system components\nSystemUI  %1$s\nLauncher  %2$s</string>
+</resources>

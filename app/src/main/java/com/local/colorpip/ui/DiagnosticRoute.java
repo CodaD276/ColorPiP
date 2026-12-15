@@ -58,11 +58,9 @@ final class DiagnosticRoute extends LinearLayout {
         if (report.systemUi == SystemUiStatus.UNREADABLE) detail += "\n" + getContext().getString(R.string.cp_read_fail);
         else if (report.systemUi == SystemUiStatus.UNKNOWN) detail += "\n" + getContext().getString(R.string.diag_missing);
         else if (report.systemUi == SystemUiStatus.UNSUPPORTED) detail += "\n" + getContext().getString(R.string.diag_unsupported);
-        else if (report.systemUi == SystemUiStatus.READY && report.menuUsed != null) {
-            detail += "\n" + report.sysUiShellRuntime + " · " + getContext().getString(
-                    report.menuUsed ? R.string.cp_menu_used : R.string.cp_menu_wait);
-            if (Boolean.FALSE.equals(report.expandSupported))
-                detail += "\n" + getContext().getString(R.string.cp_stock_expand);
+        if (!evidence.menuCapabilities.isEmpty()) {
+            String engine = report.sysUiShellRuntime;
+            detail += "\n" + (engine.isEmpty() ? "" : engine + " · ") + evidence.menuCapabilities;
         }
         steps[1].bind(issue ? getContext().getString(report.systemLabel()) : running, detail, issue);
         steps[2].bind(evidence.launcher, getContext().getString(R.string.diag_launcher_note)

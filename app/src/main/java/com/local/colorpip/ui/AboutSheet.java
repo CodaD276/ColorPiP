@@ -24,8 +24,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 final class AboutSheet {
-    private static final String AUTHOR = "CodaD276";
-    private static final String REPOSITORY = "github.com/" + AUTHOR + "/ColorPiP";
+    private static final String AUTHOR = GitHubRelease.AUTHOR;
+    private static final String REPOSITORY = GitHubRelease.PROJECT;
     private static final String URL = "https://" + REPOSITORY;
 
     private AboutSheet() {}
@@ -54,24 +54,32 @@ final class AboutSheet {
         lines.addView(author);
         identity.addView(lines, new LinearLayout.LayoutParams(0, -2, 1));
         sheet.content().addView(identity, new LinearLayout.LayoutParams(-1, -2));
-        sheet.option(host.getString(R.string.project_github), R.drawable.ic_cp_link, REPOSITORY, false, () -> openProject(host, p))
+        sheet.option(host.getString(R.string.update_check), R.drawable.ic_cp_restore,
+                        host.getString(R.string.update_source), false, () -> UpdateSheet.check(host, p, ReleaseLookup.Route.AUTO))
+                .option(host.getString(R.string.project_github), R.drawable.ic_cp_link, REPOSITORY, false,
+                        () -> openLink(host, p, URL, null))
                 .option(host.getString(R.string.open_source_license), R.drawable.ic_cp_info,
                         "GPL-3.0-only", false, () -> license(host, p))
                 .option(host.getString(R.string.view_signature), R.drawable.ic_cp_fingerprint, null, false, () -> signer(host, p))
                 .note(host.getString(R.string.project_copyright, AUTHOR)).show();
     }
 
-    private static void openProject(Activity host, ThemePalette p) {
+    static void openLink(Activity host, ThemePalette p, String url, Intent selector) {
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE);
+        intent.setSelector(selector);
         try {
-            host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(URL)));
+            host.startActivity(intent);
         } catch (ActivityNotFoundException | SecurityException unavailable) {
-            new StudioSheet(host, p, host.getString(R.string.project_github)).note(URL)
-                    .primary(host.getString(R.string.copy_link), () -> copy(host, URL)).show();
+            new StudioSheet(host, p, host.getString(R.string.update_no_browser)).note(url)
+                    .primary(host.getString(R.string.copy_link), () -> copy(host, url)).show();
         }
     }
 
-    private static void copy(Activity host, String text) {
+    static void copy(Activity host, String text) {
         host.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("ColorPiP", text));
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            android.widget.Toast.makeText(host, R.string.update_copied, android.widget.Toast.LENGTH_SHORT).show();
+        }
     }
 
     private static void license(Activity host, ThemePalette p) {

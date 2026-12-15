@@ -16,8 +16,8 @@ public final class PipConstants {
     public static final String ACTION_PIP_CLOSED = MODULE_PACKAGE + ".PIP_CLOSED";
     public static final String ACTION_PIP_ENTRY_COMMITTED = MODULE_PACKAGE + ".PIP_ENTRY_COMMITTED";
     public static final String PREFS_NAME = "colorpip_prefs";
-    public static final int MODULE_VERSION_CODE = 120;
-    public static final String MODULE_VERSION_NAME = "1.10.1";
+    public static final int MODULE_VERSION_CODE = 125;
+    public static final String MODULE_VERSION_NAME = "1.10.2";
 
     public static final String KEY_APPEARANCE = "appearance_mode";
     public static final String KEY_MENU_APPEARANCE = "menu_appearance_mode";
@@ -149,7 +149,13 @@ public final class PipConstants {
                 || name.contains("Vertex");
     }
 
-    public static boolean isPlayerActivityName(String name) {
+    public static boolean isPlayerActivity(String pkg, String className) {
+        // Watch Later and collections share a playback host. List browsers and
+        // podcast screens also contain "Playlist" but must not receive a grant.
+        if (isBiliFamilyPackage(pkg)
+                && ("com.bilibili.ship.theseus.playlist.UnitedPlaylistActivity".equals(className)
+                || "com.bilibili.ship.theseus.playlist.HDUnitedPlaylistActivity".equals(className))) return true;
+        String name = className.substring(className.lastIndexOf('.') + 1);
         return !isUtilityActivity(name) && (name.contains("Detail") || name.contains("Player")
                 || name.contains("Video") || name.contains("Bangumi") || name.contains("Live")
                 || name.contains("Room") || name.contains("Story"));

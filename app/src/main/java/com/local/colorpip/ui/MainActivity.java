@@ -38,11 +38,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.local.colorpip.R;
-import com.local.colorpip.core.ModuleStatus;
 import com.local.colorpip.core.PipConfig;
 import com.local.colorpip.core.PipGlassProfile;
 import com.local.colorpip.core.PipConstants;
-import com.local.colorpip.core.ConfigSignals;
 import com.local.colorpip.core.PrefsStore;
 
 import java.io.IOException;
@@ -128,6 +126,7 @@ public class MainActivity extends AppearanceActivity {
     private EditText searchInputView;
     private ImageView searchClearView;
     private int pingGeneration;
+    private boolean legacyPip;
 
     private ListView listView;
     private AppListAdapter listAdapter;
@@ -358,7 +357,7 @@ public class MainActivity extends AppearanceActivity {
     }
 
     void layoutChanged() {
-        refreshStatusSection();
+        // The store already sent the scoped update. Layout edits do not change the loaded build.
         applyFilterAndSort();
     }
 
@@ -594,7 +593,8 @@ public class MainActivity extends AppearanceActivity {
             confirm.show();
         });
         divide(card);
-        SettingRows.addSwitchRow(card, palette, getString(R.string.remember_size), getString(R.string.remember_size_note), g.rememberPipSize,
+        SettingRows.addSwitchRow(card, palette, getString(R.string.remember_size),
+                getString(legacyPip ? R.string.legacy_size_note : R.string.remember_size_note), g.rememberPipSize,
                 value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_REMEMBER_PIP_SIZE, value)));
         divide(card);
         SettingRows.addSliderRow(card, palette, getString(R.string.edge_margin), 0, 24, g.edgeMarginDp,
@@ -654,6 +654,7 @@ public class MainActivity extends AppearanceActivity {
         divide(controls);
         SettingRows.addDurationRow(controls, palette, getString(R.string.auto_hide), g.menuTimeoutMs, MENU_TIMEOUT_VALUES,
                 1000, ms -> writeSetting(prefsStore.putInt(PipConstants.KEY_MENU_TIMEOUT_MS, ms)));
+        if (legacyPip) sheet.note(getString(R.string.legacy_gestures));
         LinearLayout gestures = group(sheet.content(), true);
         SettingRows.addSegmentedRow(gestures, palette, getString(R.string.double_tap), getResources().getStringArray(R.array.double_tap_labels), g.doubleTapMode,
                 index -> writeSetting(prefsStore.putInt(PipConstants.KEY_DOUBLE_TAP_MODE, index)));
@@ -841,39 +842,11 @@ public class MainActivity extends AppearanceActivity {
 
     private void refreshStatusSection() {
         final int gen = ++pingGeneration;
-        boolean active = ModuleStatus.isSelfHookActive();
-        if (!active || !prefsStore.isWorldReadable()) {
-            showStatus(active ? getString(R.string.restricted) : getString(R.string.inactive), false);
-            return;
-        }
-        final boolean[] handled = {false};
-        try {
-            ConfigSignals.ping(this, new BroadcastReceiver() {
-                @Override
-                public void onReceive(Context context, Intent intent) {
-                    if (gen != pingGeneration || handled[0]) {
-                        return;
-                    }
-                    handled[0] = true;
-                    Bundle extras = getResultExtras(true);
-                    SystemUiStatus status = SystemUiStatus.from(getResultCode() == RESULT_OK, extras);
-                    showStatus(getString(status.label), status == SystemUiStatus.READY);
-                }
-            }, mainHandler);
-        } catch (Throwable ignored) {
-            handled[0] = true;
-            showStatus(getString(SystemUiStatus.OFFLINE.label), false);
-        }
-
-        mainHandler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (gen == pingGeneration && !handled[0]) {
-                    handled[0] = true;
-                    showStatus(getString(R.string.diag_timeout), false);
-                }
-            }
-        }, DiagnosticsActivity.PING_TIMEOUT_MS);
+        SystemUiStatus.query(this, mainHandler, (status, extras) -> {
+            if (gen != pingGeneration) return;
+            legacyPip = status == SystemUiStatus.READY && "PiP".equals(SystemUiStatus.engine(extras));
+            showStatus(getString(status.label), status == SystemUiStatus.READY);
+        });
     }
 
     private final BroadcastReceiver packageChanges = new BroadcastReceiver() {

@@ -38,3 +38,15 @@ python -X utf8 tools/generate_motion.py --check
 ```
 
 每个 API 需要对应的本地 android-all-instrumented 缓存。单独运行 robo.py 时可通过 COLORPIP_ROBO_SDK 指定缓存根目录。regression.py 也接受 CP_CACHE_31 至 CP_CACHE_37 分别指定缓存。各版本均验证接口、播放器归属、焦点、延迟关窗、菜单、系统配置、备份和图标请求合并。API 36、37 另测失效取样和输出色彩变化。模拟接口和本地绘制不代表具体 ROM、视频平台、硬件解码或 HDR 输出已通过实机验证。
+
+## 候选版升级验证
+
+使用可信的历史公开 APK 作为基线。构建签名候选包后运行以下命令，依次传入候选包和一个或多个旧版。
+
+```powershell
+python -X utf8 tests/upgrade.py candidate.apk previous.apk
+```
+
+核对包名、签名、递增版本代码、最低 SDK、发布标记、安装权限、对齐及旧版控件资源 ID。每次发布还应在隔离环境覆盖安装，比较首次安装时间和配置，并在有对应系统的手机上确认 LSPosed 作用域及进程回执。
+
+`tests/regression.py` 自动发现 menu 和 launcher 测试。菜单组检查五参数和六参数入口、部分挂接撤销、关窗与圆角。桌面组检查首尾帧、裁切、取消和动画替换。

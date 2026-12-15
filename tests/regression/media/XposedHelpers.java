@@ -3,6 +3,11 @@ import java.lang.reflect.Method;
 public final class XposedHelpers {
     public static final java.util.Map<String,XC_MethodHook> registry = new java.util.HashMap<>();
     public static Class<?> findClassIfExists(String n,ClassLoader cl) {
+        if (n.equals("com.android.wm.shell.pip.phone.PipTouchHandler")
+                || n.equals("com.android.wm.shell.pip2.phone.PipTouchHandler")) {
+            try { return cl.loadClass("com.local.colorpip.xposed.LegacyTouchProbe$Touch"); }
+            catch (ClassNotFoundException e) { throw new IllegalStateException(e); }
+        }
         String suffix = n.endsWith(".IjkMediaPlayer") ? "Decoder" : n.endsWith(".AbstractMediaPlayer") ? "AbstractDecoder" :
             n.endsWith("$Stub$Proxy") ? "ProxyDecoder" : null;
         if (suffix==null)return null;

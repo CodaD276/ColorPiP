@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_check">"Check for updates"</string>
+    <string name="update_source">"Automatic · Cloudflare checks the region. Mainland China prefers GH-Proxy."</string>
+    <string name="update_checking">"Checking for a stable release…"</string>
+    <string name="update_available">"Update available"</string>
+    <string name="update_current">"You have the latest stable release"</string>
+    <string name="update_ahead">"Your build is newer than the latest release"</string>
+    <string name="update_versions">"Installed  %1$s\nLatest stable  %2$s"</string>
+    <string name="update_download">"Download APK in browser"</string>
+    <string name="update_page">"View release on GitHub"</string>
+    <string name="update_copy_page">"Copy release link"</string>
+    <string name="update_copy_apk">"Copy APK link"</string>
+    <string name="update_copied">"Copied to clipboard"</string>
+    <string name="update_limited">"This route is rate limited. Try again later or switch routes."</string>
+    <string name="update_timeout">"The request timed out. Check your connection or open the releases page."</string>
+    <string name="update_network">"Cannot reach the update service. Check your network or open the release page."</string>
+    <string name="update_invalid">"Could not verify the release details. Visit the official releases page."</string>
+    <string name="update_missing">"Could not confirm a matching APK. Switch routes or check the official release page."</string>
+    <string name="update_no_summary">"See the release page for details."</string>
+    <string name="update_no_browser">"Unable to open link"</string>
+    <string name="update_denied">"Access denied. Try another route or open the release page."</string>
+    <string name="update_retry">"Try again after %1$s (local time)."</string>
+    <string name="update_unconfirmed">"Mirror record only"</string>
+    <string name="update_proxy_versions">"Installed  %1$s\nOn mirror  %2$s"</string>
+    <string name="update_proxy_only">"GH-Proxy · GitHub could not confirm this version. The mirror may be out of date."</string>
+    <string name="update_proxy_ok">"GH-Proxy · Version number matches GitHub"</string>
+    <string name="update_web">"GitHub release page"</string>
+    <string name="update_official">"GitHub API"</string>
+    <string name="update_cache">"%1$s · Checked within the last 2 minutes"</string>
+    <string name="update_web_reset">"Release page used. Try the API again after %1$s."</string>
+    <string name="update_third_party">"GH-Proxy is a third party. Install over your existing copy. Keep it installed if signatures conflict."</string>
+    <string name="update_download_mirror">"Download APK via GH-Proxy"</string>
+    <string name="update_download_official">"Download APK from GitHub"</string>
+    <string name="update_try_official">"Check via GitHub"</string>
+    <string name="update_try_mirror">"Check via GH-Proxy"</string>
+</resources>

@@ -387,6 +387,8 @@ public class StudioCheck {
     try (ActivityController<MainActivity> c = Robolectric.buildActivity(MainActivity.class).setup()) {
         MainActivity h = c.get();
         insets(h);
+        // Complete the real onResume ping before injecting a build for this layout check.
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(SystemUiStatus.TIMEOUT_MS + 1));
         var show = MainActivity.class.getDeclaredMethod("showStatus", String.class, boolean.class);
         show.setAccessible(true);
         show.invoke(h, h.getString(SystemUiStatus.VERSION_MISMATCH.label), false);

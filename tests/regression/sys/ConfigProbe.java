@@ -1,6 +1,9 @@
 package com.local.colorpip.xposed;
 
 import android.content.ComponentName;
+import android.content.Intent;
+import static com.local.colorpip.xposed.SystemServerAspectHook.Phase.*;
+import static com.local.colorpip.xposed.SystemServerAspectHook.syncActivityRecordPipFlag;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.util.Rational;
@@ -20,7 +23,9 @@ import static org.junit.Assert.*;
 @Config(sdk=36)
 public class ConfigProbe {
     private static class Record {
-        final ComponentName mActivityComponent = new ComponentName("tv.danmaku.bili","tv.danmaku.bili.VideoPlayerActivity");
+        ComponentName mActivityComponent = new ComponentName("tv.danmaku.bili","tv.danmaku.bili.VideoPlayerActivity");
+        String launchedFromPackage = PipConstants.SYSTEMUI_PACKAGE;
+        Intent intent;
         final ActivityInfo info = new ActivityInfo();
         final Record mAtmService = this;
         boolean mSupportsPictureInPicture = true;
@@ -34,8 +39,7 @@ public class ConfigProbe {
     @Test public void deniedThenGrantedThenRevoked() throws Exception {
         Method reload = SystemUiPipHook.class.getDeclaredMethod("reloadConfig", boolean.class);
         Method read = SystemServerAspectHook.class.getDeclaredMethod("reloadPrefs", boolean.class);
-        Method sync = SystemServerAspectHook.class.getDeclaredMethod("syncActivityRecordPipFlag", Object.class, boolean.class);
-        for (Method m : new Method[]{reload,read,sync}) m.setAccessible(true);
+        for (Method m : new Method[]{reload,read}) m.setAccessible(true);
         Record record = new Record();
         int original = record.info.flags = 0x20;
         int changes = record.info.configChanges = ActivityInfo.CONFIG_SCREEN_SIZE;
@@ -44,15 +48,91 @@ public class ConfigProbe {
             XSharedPreferences.readable = ok;
             assertEquals(ok, ((PipConfig)reload.invoke(null,true)).globalEnabled);
             assertEquals(ok, ((PipConfig)read.invoke(null,true)).globalEnabled);
-            assertEquals(ok, sync.invoke(null,record,false));
+            assertEquals(ok, syncActivityRecordPipFlag(record,CHECK));
             assertEquals(ok ? original | 0x400000 : original, record.info.flags);
             if (!ok) assertEquals(changes, record.info.configChanges);
         }
         XSharedPreferences.values = Map.of(PipConstants.KEY_GLOBAL_ENABLED,"invalid");
         assertFalse(((PipConfig)read.invoke(null,true)).globalEnabled);
-        assertFalse((boolean)sync.invoke(null,record,false));
+        assertFalse(syncActivityRecordPipFlag(record,CHECK));
         assertEquals(original,record.info.flags);
         assertEquals(changes,record.info.configChanges);
+    }
+
+    private void load(Map<String, Object> prefs) throws Exception {
+        XSharedPreferences.readable = true;
+        XSharedPreferences.values = prefs;
+        Method read = SystemServerAspectHook.class.getDeclaredMethod("reloadPrefs", boolean.class);
+        read.setAccessible(true);
+        read.invoke(null, true);
+    }
+
+    @Test public void onlyPlaybackHostsGetPlaylistGrants() throws Exception {
+        load(Map.of());
+        String path = "com.bilibili.ship.theseus.playlist.";
+        for (String pkg : new String[]{PipConstants.BILI_PACKAGE, PipConstants.BILI_IN_PACKAGE,
+                PipConstants.BILI_HD_PACKAGE}) {
+            Record record = new Record();
+            for (String host : new String[]{path + "UnitedPlaylistActivity", path + "HDUnitedPlaylistActivity",
+                    "com.bilibili.multitypeplayerV2.MultiTypeVideoContentActivity",
+                    "com.bilibili.ship.theseus.detail.UnitedBizDetailsActivity"}) {
+                record.mActivityComponent = new ComponentName(pkg, host);
+                assertTrue(host, syncActivityRecordPipFlag(record, CREATE));
+                assertEquals(0x400000, record.info.flags);
+            }
+            for (String list : new String[]{"tv.danmaku.bili.ui.main2.WatchLaterActivity",
+                    "com.bilibili.ogv.misc.topicplaylist.FavoTopicPlaylistActivity",
+                    "com.bilibili.music.podcast.MusicPodcastPlayListActivity",
+                    "com.bilibili.playset.PlaySetEditorActivity", "other.UnitedPlaylistActivity", "VertexActivity"}) {
+                record.mActivityComponent = new ComponentName(pkg, list);
+                assertFalse(list, syncActivityRecordPipFlag(record, CHECK));
+                assertEquals(0, record.info.flags);
+            }
+        }
+        assertFalse(PipConstants.isPlayerActivity("other.app", path + "UnitedPlaylistActivity"));
+    }
+
+    @Test public void systemMediaCardReusesBiliTaskOnlyAtCreation() throws Exception {
+        load(Map.of());
+        String main = "tv.danmaku.bili.MainActivityV2";
+        Record record = new Record();
+        int newTask = Intent.FLAG_ACTIVITY_NEW_TASK;
+        for (String pkg : new String[]{PipConstants.BILI_PACKAGE, PipConstants.BILI_IN_PACKAGE,
+                PipConstants.BILI_HD_PACKAGE, "other.app"}) {
+            record.mActivityComponent = new ComponentName(pkg, main);
+            record.intent = Intent.makeMainActivity(record.mActivityComponent).setPackage(pkg).setFlags(newTask);
+            assertFalse(syncActivityRecordPipFlag(record, CHECK));
+            assertEquals(newTask, record.intent.getFlags());
+            assertFalse(syncActivityRecordPipFlag(record, CREATE));
+            assertEquals("other.app".equals(pkg) ? newTask : newTask | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+                    record.intent.getFlags());
+        }
+        String pkg = PipConstants.BILI_PACKAGE;
+        record.mActivityComponent = new ComponentName(pkg, main);
+        Intent base = Intent.makeMainActivity(record.mActivityComponent).setPackage(pkg).setFlags(newTask);
+        for (Intent different : new Intent[]{new Intent(base).setAction(Intent.ACTION_VIEW),
+                new Intent(base).setData(android.net.Uri.parse("bilibili://video/1")),
+                new Intent(base).putExtra("route", "episode"), new Intent(base).addCategory(Intent.CATEGORY_DEFAULT),
+                new Intent(base).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), new Intent(base).setFlags(0)}) {
+            int flags = different.getFlags();
+            record.intent = different;
+            assertFalse(syncActivityRecordPipFlag(record, CREATE));
+            assertEquals(flags, different.getFlags());
+        }
+        record.intent = base;
+        record.launchedFromPackage = "com.android.shell";
+        assertFalse(syncActivityRecordPipFlag(record, CREATE));
+        assertEquals(newTask, base.getFlags());
+        record.launchedFromPackage = PipConstants.SYSTEMUI_PACKAGE;
+        load(Map.of(PipConstants.KEY_GLOBAL_ENABLED, false));
+        assertFalse(syncActivityRecordPipFlag(record, CREATE));
+        assertEquals(newTask, base.getFlags());
+        load(Map.of(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), true,
+                PipConstants.appKey(pkg, PipConstants.SUFFIX_FALLBACK_PIP), false));
+        assertFalse(syncActivityRecordPipFlag(record, CREATE));
+        assertEquals(newTask, base.getFlags());
+        record.mActivityComponent = new ComponentName(pkg,"com.bilibili.ship.theseus.playlist.UnitedPlaylistActivity");
+        assertFalse(syncActivityRecordPipFlag(record, CREATE));
     }
 
     @Test public void boundsNeedVerifiedSystemSupport() throws Exception {

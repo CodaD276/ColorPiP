@@ -11,6 +11,8 @@ import android.widget.TextView;
 import com.local.colorpip.R;
 import com.local.colorpip.core.ControlSource;
 import com.local.colorpip.core.PipConstants;
+import com.local.colorpip.core.ProcessProbe.Reply;
+import com.local.colorpip.core.ProcessProbe.State;
 import com.local.colorpip.ui.DiagnosticsActivity.DiagReport;
 
 import java.time.Duration;
@@ -52,6 +54,7 @@ public class SafeFeedbackCheck {
 
     private static DiagReport sample() {
         DiagReport r = new DiagReport();
+        r.systemUiPackage = r.launcherPackage = PRIVATE;
         r.selfHook = r.worldReadable = r.sysServerLogActive = true;
         r.lspFilteredLogs = "[ColorPiP] Launcher PiP motion ready " + PRIVATE;
         r.appItems.add(new DiagnosticsActivity.AppDiagItem("org.example.secret", "Private Film",
@@ -60,10 +63,17 @@ public class SafeFeedbackCheck {
     }
 
     // Exact equality forbids extra fields, including device strings and the full-log payload.
-    private static String expected(String runtime, String framework, String controls) {
+    private static String expected(String runtime, String framework, String controls, String shell) {
+        String local = framework.isEmpty() ? "no localPrefs=?" : "yes localPrefs=yes";
         return "ColorPiP " + VERSION + " (" + CODE + ")\nAndroid API " + Build.VERSION.SDK_INT
-                + "\nSystemUI " + runtime + "\nFramework " + framework + "\nControls " + controls;
+                + "\nSystemUI " + runtime + "\nSelf hook=" + local
+                + "\nShell " + shell
+                + "\nMenu attached=? used=? expand=? customClose=?"
+                + "\nFramework UNKNOWN" + framework + "\nLauncher UNKNOWN\nControls " + controls;
     }
+
+    private static final String READY_SHELL = "PiP2 supported=yes prefs=yes";
+    private static final String NO_SHELL = "? supported=? prefs=?";
 
     @Test public void feedbackAllowsOnlyKnownFieldsAndVersionSyntax() {
         DiagReport r = sample();
@@ -72,32 +82,62 @@ public class SafeFeedbackCheck {
         b.putString("optics_status", PRIVATE);
         b.putString("model", PRIVATE);
         r.readSystemUi(true, b);
-        assertEquals(expected("? (" + CODE + ") · VERSION_MISMATCH", "HISTORY", "UNKNOWN"), r.feedback());
+        assertEquals(expected("? (" + CODE + ") · VERSION_MISMATCH", " HISTORY", "UNKNOWN", "? supported=yes prefs=yes"), r.feedback());
         r.sysServerLiveProbe = true;
         r.readSystemUi(true, reply("1.9.2", "PLAYER"));
-        assertEquals(expected("1.9.2 (" + CODE + ") · VERSION_MISMATCH", "PROBE_OK", "PLAYER"), r.feedback());
+        assertEquals(expected("1.9.2 (" + CODE + ") · VERSION_MISMATCH", " PROBE_OK", "PLAYER", READY_SHELL), r.feedback());
     }
 
     @Test public void legacyAndMissingRepliesClearPriorEvidence() {
         DiagReport r = new DiagReport();
+        r.systemUiPackage = r.launcherPackage = PRIVATE;
         Bundle full = reply(VERSION, "COLORPIP");
         r.readSystemUi(true, full);
-        assertEquals(expected(VERSION + " (" + CODE + ") · READY", "UNKNOWN", "COLORPIP"), r.feedback());
+        assertEquals(expected(VERSION + " (" + CODE + ") · READY", "", "COLORPIP", READY_SHELL), r.feedback());
         Bundle legacy = new Bundle();
         legacy.putBoolean("alive", true);
         r.readSystemUi(true, legacy);
-        assertEquals(expected("? (?) · UNKNOWN", "UNKNOWN", "UNKNOWN"), r.feedback());
+        assertEquals(expected("? (?) · UNKNOWN", "", "UNKNOWN", NO_SHELL), r.feedback());
         assertNull(r.optics);
         assertEquals("", r.sysUiShellRuntime);
         for (boolean success : new boolean[]{false, true}) {
             r.readSystemUi(true, full);
             r.readSystemUi(success, success ? null : full);
-            assertEquals(expected("? (?) · OFFLINE", "UNKNOWN", "UNKNOWN"), r.feedback());
-            assertFalse(r.sysUiAlive || r.sysUiPrefsReadable || r.sysUiShellSupported || r.sysUiG2Ready);
+            assertEquals(expected("? (?) · OFFLINE", "", "UNKNOWN", NO_SHELL), r.feedback());
+            assertFalse(r.sysUiAlive);
+            assertNull(r.sysUiPrefsReadable);
+            assertNull(r.sysUiShellSupported);
+            assertNull(r.sysUiG2Ready);
             assertTrue(r.sysUiVersionName.isEmpty() && r.sysUiShellRuntime.isEmpty());
             assertEquals(0, r.sysUiVersionCode);
             assertNull(r.optics);
         }
+    }
+
+    @Test public void processRepliesAreAllowlistedAndStockCloseIsNeverInferred() {
+        DiagReport r = sample();
+        Bundle b = reply(VERSION, "COLORPIP");
+        b.putBoolean("menu_attached", true);
+        b.putBoolean("menu_used", false);
+        b.putBoolean("custom_close_supported", false);
+        b.putString("expand_supported", PRIVATE);
+        r.readSystemUi(true, b);
+        r.processes.put(DiagnosticEvidence.FRAMEWORK, new Reply(State.REPLIED, PRIVATE, CODE, true));
+        r.processes.put(DiagnosticEvidence.LAUNCHER, new Reply(State.REPLIED, VERSION, CODE, false));
+        r.processes.put("org.example.secret", new Reply(State.REPLIED, "0.1.2", 2345, true));
+        String clean = r.feedback();
+        assertTrue(clean.contains("Menu attached=yes used=no expand=? customClose=no"));
+        assertTrue(clean.contains("Framework READY ? (" + CODE + ") MISMATCH"));
+        assertTrue(clean.contains("Launcher STOCK " + VERSION + " (" + CODE + ")"));
+        assertFalse(clean.contains("0.1.2") || clean.contains("private") || clean.contains("secret"));
+        r.readSystemUi(SystemUiStatus.TIMEOUT, null);
+        assertTrue(r.feedback().contains("SystemUI ? (?) · TIMEOUT"));
+        assertTrue(r.feedback().contains("Menu attached=? used=? expand=? customClose=?"));
+        assertNull(r.menuAttached);
+        assertNull(r.customCloseSupported);
+        r.processes.put(DiagnosticEvidence.LAUNCHER, new Reply(State.TIMEOUT, PRIVATE, CODE, false));
+        assertTrue(r.feedback().contains("Launcher TIMEOUT"));
+        assertFalse(r.feedback().contains("STOCK"));
     }
 
     @Test public void chineseEvidenceAndFeedback() throws Exception {
@@ -179,7 +219,7 @@ public class SafeFeedbackCheck {
             click(prior, copyLabel);
             assertEquals(previewText, copied(clipboard));
             click(card, copyLabel);
-            assertEquals(expected("? (?) · OFFLINE", "PROBE_OK", "UNKNOWN"), copied(clipboard));
+            assertEquals(expected("? (?) · OFFLINE", " PROBE_OK", "UNKNOWN", NO_SHELL), copied(clipboard));
         }
     }
 }

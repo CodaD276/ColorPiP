@@ -16,21 +16,19 @@ final class PipCompletion {
     private static PipCompletion bound;
     private final MediaController media;
     private final Handler handler = new Handler(Looper.myLooper());
-    private final Object touch, menu, transition, token;
+    private final Object touch, menu, token;
     private Object lastPlaying;
     private boolean nextExpected;
 
-    private PipCompletion(MediaController media, Object touch, Object menu, Object state, Object token) {
+    private PipCompletion(MediaController media, Object touch, Object menu, Object token) {
         this.media = media;
         this.touch = touch;
         this.menu = menu;
-        this.transition = state;
         this.token = token;
     }
 
     static void bind(MediaController next, Object touch, Object menu) {
-        Object state = next == null ? null : getFieldValue(touch, "mPipTransitionState");
-        Object token = callMethodZero(state, "getPipTaskToken");
+        Object token = next == null ? null : playbackTaskToken(touch, menu, next);
         if (bound != null) {
             if (next != null && bound.menu == menu && bound.touch == touch && bound.token.equals(token)
                     && bound.media.getSessionToken().equals(next.getSessionToken())) return;
@@ -40,7 +38,7 @@ final class PipCompletion {
             old.media.unregisterCallback(old.listener);
         }
         if (next == null || token == null) return;
-        bound = new PipCompletion(next, touch, menu, state, token);
+        bound = new PipCompletion(next, touch, menu, token);
         next.registerCallback(bound.listener, bound.handler);
         bound.observe(next.getPlaybackState());
     }
@@ -75,7 +73,7 @@ final class PipCompletion {
     private final Runnable close = this::dismiss;
 
     private void dismiss() {
-        if (bound != this || !token.equals(callMethodZero(transition, "getPipTaskToken"))) return;
+        if (bound != this || !token.equals(playbackTaskToken(touch, menu, media))) return;
         PipConfig cfg = getConfig();
         if (!cfg.globalEnabled || !cfg.closeOnCompletion || PipClose.isClosing(touch)) return;
         MediaController current = currentPipMedia(menu);

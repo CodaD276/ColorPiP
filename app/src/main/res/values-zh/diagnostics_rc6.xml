@@ -14,7 +14,7 @@
     <string name="diag_actual">以本次应答的完整版本名和版本代码为准。</string>
     <string name="diag_missing">SystemUI 已应答，缺少版本或运行状态信息。</string>
     <string name="diag_prefs">SystemUI 无法读取配置，请检查模块授权与配置同步。</string>
-    <string name="diag_unsupported">当前系统的小窗接口未匹配。反馈时请附上系统版本。</string>
+    <string name="diag_unsupported">SystemUI 已加载模块，但小窗菜单接口未匹配。请在「版本生效详情」核对系统组件版本，反馈时附上完整系统版本。</string>
     <string name="diag_read_only">重新检测仅读取当前状态，不会重启系统界面或设备。</string>
     <string name="diag_repair">详细检查与修复</string>
     <string name="diag_feedback">播放与反馈</string>

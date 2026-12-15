@@ -7,7 +7,7 @@
 <p align="center">Flexible sizing, glass controls, and playback gestures for ColorOS picture-in-picture.</p>
 
 <p align="center">
-  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.1 · GPL-3.0-only</strong>
+  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.2 · GPL-3.0-only</strong>
 </p>
 
 <p align="center">
@@ -17,6 +17,16 @@
   <a href="#build-from-source">Build</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
+
+## New in 1.10.2
+
+[Bilingual release notes](https://github.com/CodaD276/ColorPiP/releases/tag/v1.10.2)
+
+- Bilibili playback from Watch Later and shared playlist screens can enter PiP. Listen mode stays with the app. For plain Bilibili launcher requests from SystemUI, the module uses the same task flags as a home screen icon. Links to specific content keep their original routing.
+- Menu and launcher entry effects use the interfaces provided by the installed firmware. The three ColorOS 16 samples use the earlier PiP engine. This build adds seek gestures, live corner updates and end-of-playback dismissal on that engine. They lack the transaction required for enhanced close. The system handles × on those builds, so the player and OS determine whether playback position is retained.
+- Home and Diagnostics use the same SystemUI response. Missing replies, incompatible menus, unreadable preferences and older running versions are reported separately. Open PiP once and check again to identify the active menu.
+- Settings → About ColorPiP → Check for updates runs only on demand. Auto routing reads the exit country code from Cloudflare, preferring GH-Proxy for mainland China and GitHub elsewhere or when detection fails. The app does not store IP addresses. Services contacted can see the exit IP. You can switch routes manually. If the GitHub API is limited, the checker tries the official release page. Auto checks can reuse verified results in memory for two minutes in the same language without another region or release request. A manual route change bypasses this cache. Closing an unfinished check cancels it.
+- Browser downloads require a newer stable version and matching asset confirmed by GitHub. GH-Proxy is a third party. Matching release details cannot verify bytes received by the browser. Update in place and keep the original installation if signatures conflict. With only a mirror record, use the official releases page. No background polling, automatic installation or installation permission.
 
 ## 1.10.1 hotfix
 
@@ -53,10 +63,10 @@ ColorPiP recognizes the mainland, international and HD editions of Bilibili sepa
 
 ## Compatibility
 
-| Environment | Verification for 1.10.1 |
+| Environment | Verification scope |
 | --- | --- |
-| **ColorOS 17** | Candidate testing on an OPPO PMX110 (17.0.1.202) with Bilibili mainland 9.17.0 covered PiP, portrait comments, screen-off pause, manual resume after unlock and returning after closing PiP. Only selected interfaces were checked offline for 17.0.2.301. |
-| **ColorOS 16** | Legacy PiP and PiP2 paths are included. A report of missing diagnostic replies across processes on 1.10.0 remains under investigation. Device verification of 1.10.1 is pending. |
+| **ColorOS 17** | Tested 1.10.2 RC4 on OPPO PMX110 (17.0.1.202) with Bilibili mainland 9.17.0. Tests covered entering PiP from Watch Later and video details, background audio in Listen mode, returning from Fluid Cloud and keeping playback position after closing PiP. Only selected interfaces were checked offline for 17.0.2.301. |
+| **ColorOS 16** | Offline checks covered PKB110 and PKX110 16.0.10.500 (CN), plus CPH2797 16.0.10.600 (EX). The PKX110 sample has a four-boolean menu method and a named launcher animator. Hardware verification is pending. |
 | **Other devices** | Results may vary across models, foldables, regional firmware and player builds. |
 
 Some rotation, gesture animations, and player integrations use PiP2-specific interfaces. Live glass sampling and HDR depend on the firmware, player, and media. Diagnostics shows the active PiP engine, settings access, and hardware corner support.
@@ -64,14 +74,10 @@ Some rotation, gesture animations, and player integrations use PiP2-specific int
 ## Install and use
 
 1. Install the APK from [GitHub Releases](https://github.com/CodaD276/ColorPiP/releases) and enable the module in LSPosed (Xposed API 93+).
-2. Scope **SystemUI** for window controls and the target video apps for player integration. The Android framework and launcher scopes enable their corresponding features. Scope ColorPiP itself for the in-app self-check.
+2. Scope **SystemUI** for window controls and the target video apps for player integration. For Bilibili playlist PiP and returning from Fluid Cloud, also select the Android framework. Select the system launcher for enhanced PiP entry animations. The SystemUI check works without scoping ColorPiP itself.
 3. Reload affected processes using your framework’s supported method. Grant PiP access to target apps in Android settings and check the running versions in Diagnostics.
 
-**Upgrading from public 1.9.2 or 1.10.0** — Export your settings from Backup and restore, keep the file and install the signed release over the existing app.
-
-> **Migrating from an internal build**
->
-> Export your JSON outside the app directory and verify that it opens. Once the backup is safe, uninstall the internal build, install the public APK and restore the JSON. The two builds use different certificates. Check your LSPosed scopes again after migrating.
+**Updating with the same certificate** — Install over your current copy to keep settings, scopes and app data. Reload affected processes if Diagnostics still reports an older version, then check again. For a certificate conflict, stop and verify the source and certificate. Export settings before considering migration between signing keys.
 
 For [bug reports](https://github.com/CodaD276/ColorPiP/issues), include the model, ColorOS version, player version, and steps to reproduce. Redact accounts, notifications, serial numbers, and private paths from screenshots and logs.
 
@@ -83,7 +89,7 @@ Use Python 3, JDK 17+, Android SDK Platform 36, and Build Tools 36.0.0. Set `JAV
 python build.py
 ```
 
-The development APK is written to `dist/ColorPiP-v1.10.1-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
+The development APK is written to `dist/ColorPiP-v1.10.2-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
 
 [Offline verification](tests/README.md)
 

@@ -145,7 +145,7 @@ public final class SystemServerAspectHook {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.thisObject != null) {
-                        syncActivityRecordPipFlag(param.thisObject, false);
+                        syncActivityRecordPipFlag(param.thisObject, Phase.CREATE);
                     }
                 }
             });
@@ -236,7 +236,7 @@ public final class SystemServerAspectHook {
         try {
             Object ar = m.invoke(null, args[0]);
             if (ar == null) return;
-            boolean bridge = syncActivityRecordPipFlag(ar, entering);
+            boolean bridge = syncActivityRecordPipFlag(ar, entering ? Phase.ENTER : Phase.CHECK);
             if (!aspectAttached || !bridge || !globalConfig.unlockAspectRatio || args[1] == null) return;
             Rational ratio = ((PictureInPictureParams) args[1]).getAspectRatio();
             if (ratio == null || !PipAspect.extended(ratio.floatValue())) return;
@@ -258,7 +258,7 @@ public final class SystemServerAspectHook {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (param.thisObject != null) {
-                        syncActivityRecordPipFlag(param.thisObject, false);
+                        syncActivityRecordPipFlag(param.thisObject, Phase.CHECK);
                     }
                 }
             });
@@ -281,7 +281,7 @@ public final class SystemServerAspectHook {
                         Grant grant = GRANTS.get(param.thisObject);
                         added = grant != null && grant.addedFlag;
                     }
-                    if (syncActivityRecordPipFlag(param.thisObject, false)) param.setResult(Boolean.TRUE);
+                    if (syncActivityRecordPipFlag(param.thisObject, Phase.CHECK)) param.setResult(Boolean.TRUE);
                     else if (added) param.setResult(Boolean.FALSE);
                 }
             });
@@ -290,7 +290,9 @@ public final class SystemServerAspectHook {
         }
     }
 
-    private static boolean syncActivityRecordPipFlag(Object ar, boolean allowForceTaskSwitch) {
+    enum Phase { CREATE, CHECK, ENTER }
+
+    static boolean syncActivityRecordPipFlag(Object ar, Phase phase) {
         if (ar == null) {
             return false;
         }
@@ -317,7 +319,13 @@ public final class SystemServerAspectHook {
             }
 
             PipConfig gCfg = reloadPrefs(false);
-            boolean eligible = gCfg.globalEnabled && isBridgeTargetActivity(pkg, clsName);
+            boolean bridge = gCfg.globalEnabled && pkg != null && clsName != null
+                    && HookPreferences.fallbackEnabled(pkg);
+            if (bridge && phase == Phase.CREATE && PipReturn.biliMain(pkg, clsName)) {
+                PipReturn.prepareCardLaunch((Intent) XposedHelpers.getObjectField(ar, "intent"),
+                        (String) XposedHelpers.getObjectField(ar, "launchedFromPackage"));
+            }
+            boolean eligible = bridge && PipConstants.isPlayerActivity(pkg, clsName);
             if (eligible) {
                 Object atms = XposedHelpers.getObjectField(ar, "mAtmService");
                 eligible = atms != null && Boolean.TRUE.equals(XposedHelpers.getObjectField(atms, "mSupportsPictureInPicture"))
@@ -340,7 +348,7 @@ public final class SystemServerAspectHook {
                         if (LOGGED_COMPONENTS.add(shortName)) XposedBridge.log(TAG + "Enabled PiP for " + shortName);
                     }
                 }
-                if (allowForceTaskSwitch && supportsEnterPipOnTaskSwitchField != null
+                if (phase == Phase.ENTER && supportsEnterPipOnTaskSwitchField != null
                         && !supportsEnterPipOnTaskSwitchField.getBoolean(ar)) {
                     supportsEnterPipOnTaskSwitchField.setBoolean(ar, true);
                     grant.addedTaskSwitch = true;
@@ -354,13 +362,6 @@ public final class SystemServerAspectHook {
             }
             return false;
         }
-    }
-
-    private static boolean isBridgeTargetActivity(String pkg, String clsName) {
-        if (pkg == null || clsName == null) {
-            return false;
-        }
-        return HookPreferences.fallbackEnabled(pkg) && PipConstants.isPlayerActivityName(clsName.substring(clsName.lastIndexOf('.') + 1));
     }
 
     static boolean eligible(ActivityInfo info, int uid) {
@@ -417,7 +418,7 @@ public final class SystemServerAspectHook {
                             synchronized (lock) {
                                 ArrayList<Object> records;
                                 synchronized (GRANTS) { records = new ArrayList<>(GRANTS.keySet()); }
-                                for (Object record : records) syncActivityRecordPipFlag(record, false);
+                                for (Object record : records) syncActivityRecordPipFlag(record, Phase.CHECK);
                             }
                         }
                     }, ProcessProbe.ACTION);

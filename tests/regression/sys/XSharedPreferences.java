@@ -51,7 +51,8 @@ public class XSharedPreferences implements SharedPreferences {
     }
 
     @Override
-    public boolean getBoolean(String key, boolean defValue) { return defValue;
+    public boolean getBoolean(String key, boolean defValue) {
+        return values.containsKey(key) ? (Boolean) values.get(key) : defValue;
     }
 
     @Override

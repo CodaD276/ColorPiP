@@ -68,20 +68,43 @@ final class LauncherPipMotion {
         final Method submit;
         final Method draw;
 
+        private static final String ANIMATOR = "com.android.quickstep.util.SwipePipToHomeAnimator";
+
         private Entry(ClassLoader loader, String factory, String listener)
                 throws ReflectiveOperationException {
-            create = loader.loadClass(factory).getDeclaredMethod("a");
-            Class<?> callback = loader.loadClass(listener);
-            owner = callback.getDeclaredField("c");
-            submit = callback.getDeclaredMethod("a", RectF.class, float.class);
+            // On the named Launcher the animator submits its own RectF. The generated
+            // OnUpdateListener class is an implementation detail, not a stable entry.
+            boolean direct = listener == null;
+            create = loader.loadClass(factory).getDeclaredMethod(direct ? "build" : "a");
             Class<?> type = create.getReturnType();
-            if (type == Object.class || type != owner.getType() || submit.getReturnType() != void.class
-                    || Modifier.isStatic(create.getModifiers()) || Modifier.isStatic(owner.getModifiers())
-                    || Modifier.isStatic(submit.getModifiers()))
+            Class<?> callback = loader.loadClass(direct ? ANIMATOR : listener);
+            owner = direct ? null : callback.getDeclaredField("c");
+            submit = callback.getDeclaredMethod(direct ? "onAnimationUpdate" : "a", RectF.class, float.class);
+            if (type == Object.class || type != (direct ? callback : owner.getType())
+                    || submit.getReturnType() != void.class || Modifier.isStatic(create.getModifiers())
+                    || (!direct && Modifier.isStatic(owner.getModifiers())) || Modifier.isStatic(submit.getModifiers()))
                 throw new NoSuchMethodException("Inconsistent Launcher PiP types");
-            draw = type.getDeclaredMethod("l", SurfaceControl.Transaction.class, RectF.class, float.class);
+            draw = type.getDeclaredMethod(direct ? "onAnimationUpdate" : "l",
+                    SurfaceControl.Transaction.class, RectF.class, float.class);
             if (Modifier.isStatic(draw.getModifiers()) || draw.getReturnType().isPrimitive())
                 throw new NoSuchMethodException("Unexpected launcher draw signature");
+        }
+
+        private Field field(Class<?> type, String obfuscated, String named, Class<?> expected)
+                throws NoSuchFieldException {
+            Field f = type.getDeclaredField(owner == null ? named : obfuscated);
+            if (Modifier.isStatic(f.getModifiers()) || (expected == null ? f.getType().isPrimitive()
+                    : f.getType() != expected)) throw new NoSuchFieldException(f.toString());
+            f.setAccessible(true);
+            return f;
+        }
+
+        private Method method(Class<?> type, String obfuscated, String named, Class<?> result,
+                              Class<?>... args) throws NoSuchMethodException {
+            Method m = type.getDeclaredMethod(owner == null ? named : obfuscated, args);
+            if (Modifier.isStatic(m.getModifiers()) || m.getReturnType() != result)
+                throw new NoSuchMethodException(m.toString());
+            return m;
         }
 
         static Entry resolve(ClassLoader loader) throws ReflectiveOperationException {
@@ -95,7 +118,7 @@ final class LauncherPipMotion {
                 try { return new Entry(loader, pair[0], pair[1]); }
                 catch (ReflectiveOperationException | LinkageError mismatch) { /* check the next pair */ }
             }
-            throw new NoSuchMethodException("No compatible launcher PiP animator");
+            return new Entry(loader, ANIMATOR + "$Builder", null);
         }
     }
 
@@ -103,39 +126,31 @@ final class LauncherPipMotion {
         Entry entry = Entry.resolve(loader);
         Class<?> pip = entry.create.getReturnType();
         Class<?> spring = pip.getSuperclass();
-        Method release = spring.getDeclaredMethod("j", Context.class, PointF.class);
-        Field display = pip.getDeclaredField("D"), rotation = pip.getDeclaredField("M"),
-                renderer = pip.getDeclaredField("I"), activity = pip.getDeclaredField("z");
-        for (Field field : new Field[]{display,rotation,renderer,activity}) field.setAccessible(true);
-        Field source = pip.getDeclaredField("B"), task = pip.getDeclaredField("C"),
-                overlay = pip.getDeclaredField("P"), leash = pip.getDeclaredField("A");
-        for (Field field : new Field[]{source, task, overlay, leash}) field.setAccessible(true);
-        Field homeRect = spring.getDeclaredField("f");
-        homeRect.setAccessible(true);
-        Method finished = spring.getDeclaredMethod("h");
-        Method rotated = renderer.getType().getDeclaredMethod("d",SurfaceControl.Transaction.class,
-                SurfaceControl.class, Rect.class, Rect.class, Rect.class, float.class, float.class, float.class);
+        // Resolve both Launcher layouts once, before any callback can claim a gesture.
+        Method release = entry.method(spring, "j", "start", void.class, Context.class, PointF.class);
+        Field display = entry.field(pip, "D", "mHomeToWindowPositionMap", Matrix.class);
+        Field rotation = entry.field(pip, "M", "mFromRotation", int.class);
+        Field renderer = entry.field(pip, "I", "mSurfaceTransactionHelper", null);
+        Field activity = entry.field(pip, "z", "mActivityInfo", ActivityInfo.class);
+        Field source = entry.field(pip, "B", "mSourceRectHint", Rect.class);
+        Field task = entry.field(pip, "C", "mAppBounds", Rect.class);
+        Field overlay = entry.field(pip, "P", "mPipContentOverlay", null);
+        Field leash = entry.field(pip, "A", "mLeash", SurfaceControl.class);
+        Field homeRect = entry.field(spring, "f", "mCurrentRect", RectF.class);
+        Method finished = entry.method(spring, "h", "maybeOnEnd", void.class);
+        Method cancel = entry.owner == null ? entry.method(spring, "", "cancel", void.class) : null;
+        if (!"android.window.PictureInPictureSurfaceTransaction".equals(entry.draw.getReturnType().getName()))
+            throw new NoSuchMethodException("Unexpected launcher transaction type");
+        Method rotated = entry.method(renderer.getType(), "d", "scaleAndRotate", entry.draw.getReturnType(),
+                SurfaceControl.Transaction.class, SurfaceControl.class, Rect.class, Rect.class, Rect.class,
+                float.class, float.class, float.class);
         Class<?> builder = entry.create.getDeclaringClass();
-        Field builderContext = builder.getDeclaredField("a"), component = builder.getDeclaredField("c");
-        builderContext.setAccessible(true);
-        component.setAccessible(true);
-        // Resolve the complete contract before attaching callbacks. A missing
-        // member must not leave only half of the animation pipeline installed.
-        Method atRest = spring.getDeclaredMethod("g");
+        Field builderContext = entry.field(builder, "a", "mContext", Context.class);
+        Field component = entry.field(builder, "c", "mActivityInfo", ActivityInfo.class);
+        Method atRest = entry.method(spring, "g", "isEnded", boolean.class);
         atRest.setAccessible(true);
-        Field running = spring.getDeclaredField("o");
-        running.setAccessible(true);
-        if (rotated.getReturnType() != entry.draw.getReturnType()
-                || !"android.window.PictureInPictureSurfaceTransaction".equals(rotated.getReturnType().getName())
-                || release.getReturnType() != void.class || finished.getReturnType() != void.class
-                || display.getType() != Matrix.class || rotation.getType() != int.class
-                || source.getType() != Rect.class || task.getType() != Rect.class
-                || leash.getType() != SurfaceControl.class || homeRect.getType() != RectF.class
-                || builderContext.getType() != Context.class
-                || running.getType() != boolean.class || atRest.getReturnType() != boolean.class
-                || activity.getType() != ActivityInfo.class || component.getType() != ActivityInfo.class)
-            throw new NoSuchFieldException("Unexpected launcher animation types");
-        RotationSpring rotationSpring = RotationSpring.resolve(spring);
+        Field running = entry.field(spring, "o", "mAnimsStarted", boolean.class);
+        RotationSpring rotationSpring = RotationSpring.resolve(spring, entry.owner == null);
         SurfaceUpdates updates = new SurfaceUpdates(entry);
         // The legacy bridge may return null on native attachment failure. Keep
         // attempting all hooks, but only report a complete pipeline as ready.
@@ -172,7 +187,8 @@ final class LauncherPipMotion {
                         && overlay.get(animator) == null) {
                     Rect picture = (Rect)source.get(animator);
                     Rect bounds = (Rect)task.get(animator);
-                    if (!picture.isEmpty() && bounds.contains(picture) && !bounds.equals(picture)) {
+                    if (picture != null && bounds != null && !picture.isEmpty()
+                            && bounds.contains(picture) && !bounds.equals(picture)) {
                         videoCrop.set(picture);
                         croppedSurface = (SurfaceControl)leash.get(animator);
                     }
@@ -246,13 +262,23 @@ final class LauncherPipMotion {
                 }
             }
         }) != null;
+        if (cancel != null) installed &= XposedBridge.hookMethod(cancel, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (animator == p.thisObject) {
+                    updates.discard();
+                    animator = null;
+                    croppedSurface = null;
+                }
+            }
+        }) != null;
         installed &= XposedBridge.hookMethod(finished,new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                 if (animator == p.thisObject && updates.pending != null && Boolean.TRUE.equals(atRest.invoke(animator)))
-                    updates.run();
+                    updates.flush();
             }
             @Override protected void afterHookedMethod(MethodHookParam p) throws IllegalAccessException {
                 if (animator == p.thisObject && !running.getBoolean(animator)) {
+                    updates.discard();
                     animator = null;
                     croppedSurface = null;
                 }
@@ -270,9 +296,9 @@ final class LauncherPipMotion {
         private final Field size, force, frequency;
         private final Method stiffness;
 
-        private RotationSpring(Class<?> spring) throws ReflectiveOperationException {
-            size = spring.getDeclaredField("n");
-            force = size.getType().getDeclaredField("t");
+        private RotationSpring(Class<?> spring, boolean named) throws ReflectiveOperationException {
+            size = spring.getDeclaredField(named ? "mRectScaleAnim" : "n");
+            force = size.getType().getDeclaredField(named ? "x" : "t");
             frequency = force.getType().getDeclaredField("a");
             stiffness = force.getType().getDeclaredMethod("b", float.class);
             if (frequency.getType() != double.class || stiffness.getReturnType() != void.class)
@@ -284,7 +310,11 @@ final class LauncherPipMotion {
         }
 
         static RotationSpring resolve(Class<?> spring) {
-            try { return new RotationSpring(spring); }
+            return resolve(spring, false);
+        }
+
+        static RotationSpring resolve(Class<?> spring, boolean named) {
+            try { return new RotationSpring(spring, named); }
             catch (ReflectiveOperationException | SecurityException | LinkageError missing) { return null; }
         }
 
@@ -310,7 +340,7 @@ final class LauncherPipMotion {
 
         SurfaceUpdates(Entry entry) throws ReflectiveOperationException {
             owner = entry.owner;
-            owner.setAccessible(true);
+            if (owner != null) owner.setAccessible(true);
             submit = entry.submit;
             submit.setAccessible(true);
             Class<?> clock = android.view.Choreographer.class;
@@ -321,7 +351,7 @@ final class LauncherPipMotion {
         boolean install() {
             return XposedBridge.hookMethod(submit, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
-                    if (running || animator == null || !groupSurfaceUpdates || owner.get(p.thisObject) != animator) return;
+                    if (running || animator == null || !groupSurfaceUpdates || !isCurrent(p.thisObject)) return;
                     if (!scheduled) {
                         schedule.invoke(android.view.Choreographer.getInstance(), traversal, SurfaceUpdates.this, null);
                         scheduled = true;
@@ -334,16 +364,24 @@ final class LauncherPipMotion {
             }) != null;
         }
 
+        private boolean isCurrent(Object target) throws IllegalAccessException {
+            return (owner == null ? target : owner.get(target)) == animator;
+        }
+
         void discard() { pending = null; }
 
         @Override public void run() {
             scheduled = false;
+            flush();
+        }
+
+        void flush() {
             Object target = pending;
             if (target == null) return;
             pending = null;
             running = true;
             try {
-                if (owner.get(target) == animator) submit.invoke(target, latest, progress);
+                if (isCurrent(target)) submit.invoke(target, latest, progress);
             } catch (ReflectiveOperationException e) {
                 XposedBridge.log(e);
             } finally {
