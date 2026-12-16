@@ -16,8 +16,8 @@ public final class PipConstants {
     public static final String ACTION_PIP_CLOSED = MODULE_PACKAGE + ".PIP_CLOSED";
     public static final String ACTION_PIP_ENTRY_COMMITTED = MODULE_PACKAGE + ".PIP_ENTRY_COMMITTED";
     public static final String PREFS_NAME = "colorpip_prefs";
-    public static final int MODULE_VERSION_CODE = 125;
-    public static final String MODULE_VERSION_NAME = "1.10.2";
+    public static final int MODULE_VERSION_CODE = 130;
+    public static final String MODULE_VERSION_NAME = "1.10.3";
 
     public static final String KEY_APPEARANCE = "appearance_mode";
     public static final String KEY_MENU_APPEARANCE = "menu_appearance_mode";
@@ -37,6 +37,8 @@ public final class PipConstants {
     public static final String KEY_DEFAULT_WIDTH_PCT = "default_width_pct";
     public static final String KEY_MIN_WIDTH_PCT = "min_width_pct";
     public static final String KEY_MAX_WIDTH_PCT = "max_width_pct";
+    public static final String KEY_EDGE_TENTHS = "edge_margin_tenths";
+    public static final String KEY_EDGE_BPS = "edge_margin_bps";
     public static final String KEY_EDGE_MARGIN_DP = "edge_margin_dp";
     public static final String KEY_FREE_FLOAT = "free_float";
     public static final String KEY_DISABLE_DRAG_DISMISS = "disable_drag_dismiss";
@@ -139,6 +141,12 @@ public final class PipConstants {
         return BILI_PACKAGE.equals(pkg)
                 || BILI_IN_PACKAGE.equals(pkg)
                 || BILI_HD_PACKAGE.equals(pkg);
+    }
+
+    public static boolean isBiliLiveRoom(String pkg, String className) {
+        return isBiliFamilyPackage(pkg)
+                && ("com.bilibili.bililive.room.ui.roomv3.LiveRoomActivityV3".equals(className)
+                || "com.bilibili.bililive.room.ui.roomv3.LiveRoomTranslucentActivity".equals(className));
     }
 
     public static boolean isUtilityActivity(String name) {

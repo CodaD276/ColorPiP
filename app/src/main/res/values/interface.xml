@@ -217,6 +217,7 @@
     <string name="menu_layout">"PiP layout"</string>
     <string name="control_appearance">"PiP appearance"</string>
     <string name="control_material">"Control material"</string>
+    <string name="static_material_note">"Static controls skip video sampling. Switch to Quality to use your saved blur, refraction and dispersion settings."</string>
     <string name="refraction">"Refraction and dispersion"</string>
     <string name="six_controls">"Applies to all six PiP controls."</string>
     <string name="seek_style">"Seek bar dragging"</string>

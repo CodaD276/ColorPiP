@@ -16,6 +16,14 @@ public final class XposedHelpers {
     public static Object callMethod(Object obj,String name,Object... args) {
         if ("hideMenu".equals(name)) throw new NoSuchMethodError("hideMenu/4 unavailable on test host");
         if("isActivityTypeStandardOrUndefined".equals(name)) return Boolean.TRUE;
+        if ("getRunningTaskInfo".equals(name) || "runOnIdle".equals(name)) {
+            try {
+                Class<?> type = "runOnIdle".equals(name) ? Runnable.class : int.class;
+                var method = obj.getClass().getDeclaredMethod(name, type);
+                method.setAccessible(true);
+                return method.invoke(obj, args);
+            } catch (ReflectiveOperationException failure) {throw new RuntimeException(failure);}
+        }
         throw new UnsupportedOperationException(name);
     }
 }

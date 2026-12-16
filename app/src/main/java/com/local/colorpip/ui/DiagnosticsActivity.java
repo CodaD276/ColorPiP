@@ -1020,6 +1020,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 if (item.support != null) {
                     l4Detail.append(item.support.displayVersion(this)).append(" · ")
                             .append(getString(item.support.result)).append('\n');
+                    l4Detail.append(getString(R.string.scope_player_note, item.pkg)).append('\n');
                 }
                 if (item.isPlayerTarget()) l4Detail.append("ColorPiP · ")
                         .append(evidence.playerStatus(this, item.pkg, r.processes.get(item.pkg))).append('\n');
@@ -1329,11 +1330,13 @@ public class DiagnosticsActivity extends AppearanceActivity {
         sb.append("SystemUI=").append(r.systemUi).append(" optics=").append(names.mask(opticsLabel(r.optics))).append('\n');
         for (AppDiagItem item : r.appItems) {
             String p = names.mask(item.pkg);
+            ProcessProbe.Reply reply = r.processes.get(item.pkg);
             sb.append("  - ").append(p)
                     .append(" installed=").append(item.installed)
                     .append(" pipAllowed=").append(item.pipAllowed)
                     .append(" override=").append(item.overridden)
                     .append(" fallbackPip=").append(item.fallbackPip)
+                    .append(reply == null ? "" : reply.videoSummary())
                     .append('\n');
         }
 
@@ -1343,7 +1346,9 @@ public class DiagnosticsActivity extends AppearanceActivity {
                 .append(" corner=").append(g.cornerRadiusDp).append("dp")
                 .append(" width=[").append(g.minWidthPct).append(',').append(g.defaultWidthPct).append(',').append(g.maxWidthPct).append("]%")
                 .append(" rememberSize=").append(g.rememberPipSize)
-                .append(" margin=").append(g.edgeMarginDp).append("dp\n");
+                .append(" margin=").append(g.relativeEdge ? g.edgeValue / 100f + "%" : g.edgeValue / 10f + "dp")
+                .append(" landscape=").append(g.widthPct(0, true)).append('/').append(g.widthPct(1, true))
+                .append('/').append(g.widthPct(2, true)).append(g.hasLandscapeSize() ? "% custom" : "% inherited").append('\n');
         sb.append("doubleTapMode=").append(g.doubleTapMode)
                 .append(" menuStyle=").append(g.menuStyle)
                 .append(" menuTimeoutMs=").append(g.menuTimeoutMs)

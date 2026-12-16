@@ -31,7 +31,26 @@ public final class PipSizingCheck {
         check(portrait[0] == 1202 && Math.abs(portrait[1] - 1202/.66f) < 1);
         float rotatedMax = PipSizing.maximumFraction(2772, 1272, .66f, .91f);
         int[] rotated = PipSizing.dimensions(2772, 1272, 2500, 1003, .66f, rotatedMax, 3.5f, 42f, false);
-        check(rotated[1] == 1003);
+        check(rotated[1] == 802);
+        check(PipSizing.edgePx(1272, 2772, 3.5f, false, 100) == 35);
+        check(PipSizing.edgePx(2772, 1272, 3.5f, true, 275) == 35);
+        for (int[] screen : new int[][]{{2772,1272,35},{2344,1080,30},{3200,1440,40},{2400,1800,30}}) {
+            float density = screen[2] / 10f;
+            int sw = screen[0] - Math.round(60*density), sh = screen[1] - Math.round(44*density);
+            for (float a : new float[]{.5625f, .66f, 1f, 16f / 9, 2.39f, 4f}) {
+                int[] prior = {0,0};
+                for (int pct = 16; pct <= 100; pct++) {
+                    int[] box = PipSizing.dimensions(screen[0], screen[1], sw, sh, a,
+                            pct / 100f, density, 12 * density, false);
+                    check(box[0] >= prior[0] && box[1] >= prior[1]);
+                    check(box[0] <= sw * .52 && box[1] <= sh * .80 && box[0] * box[1] <= .25 * sw * sh);
+                    float ratio = PipSizing.fractionFor(box[0], box[1], screen[0], screen[1], sh);
+                    int[] copy = PipSizing.dimensions(screen[0], screen[1], sw, sh, a, ratio, density, 12*density, false);
+                    check(Math.abs(copy[0] - box[0]) <= 1 && Math.abs(copy[1] - box[1]) <= 1);
+                    prior = box;
+                }
+            }
+        }
         check(PipSizing.maximumFraction(1272, 2772, 16f/9f, .91f) == .91f);
         int[] normal = PipSizing.dimensions(1272, 2772, 1202, 2632, .66f, .16f, 3.5f, 42f, false);
         int[] tiny = PipSizing.dimensions(1272, 2772, 1202, 2632, .66f, .16f, 3.5f, 42f, true);

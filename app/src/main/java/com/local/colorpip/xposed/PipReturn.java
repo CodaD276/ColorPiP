@@ -73,6 +73,10 @@ final class PipReturn {
                     try {
                         Intent launch = (Intent) XposedHelpers.getObjectField(p.thisObject, "mIntent");
                         if (!launcherRequest(launch, (Integer) p.args[1])) return;
+                        // Recents replays the last starter with its old launch intent and caller.
+                        // Task foreground changes are handled in Shell with the real live host.
+                        if (PipConstants.isBiliFamilyPackage(launch.getComponent().getPackageName())
+                                && historical(p.thisObject)) return;
                         relay(p.thisObject, p.args[0], launch.getComponent());
                     } catch (RuntimeException | LinkageError unavailable) {
                         android.util.Log.d("ColorPiPReturn", "Native task handling retained", unavailable);
@@ -81,6 +85,15 @@ final class PipReturn {
             });
         } catch (RuntimeException | LinkageError unavailable) {
             XposedBridge.log("[ColorPiP] Launcher return unavailable");
+        }
+    }
+
+    static boolean historical(Object starter) {
+        try {
+            Object controller = XposedHelpers.getObjectField(starter, "mController");
+            return controller != null && starter == XposedHelpers.getObjectField(controller, "mLastStarter");
+        } catch (RuntimeException | LinkageError missing) {
+            return false; // Preserve existing launcher handling on other framework versions.
         }
     }
 

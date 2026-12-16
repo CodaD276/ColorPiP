@@ -221,69 +221,64 @@ final class PipMenuPress {
         binding.original = existing;
         binding.installed = new View.OnTouchListener() {
             private boolean glassPressed;
+            private float pressedAlpha = -1f;
 
             @Override
             public boolean onTouch(View view, MotionEvent event) {
                 if (binding.original != null && binding.original.onTouch(view, event)) return true;
-                if (!getConfig().globalEnabled) return false;
-                int action = event.getActionMasked();
-                Object skipTag = view.getTag(TAG_SKIP_DIR);
-                int skipDir = (skipTag instanceof Integer) ? (Integer) skipTag : 0;
                 PipConfig cfg = getConfig();
-                boolean iosMode = cfg.globalEnabled && cfg.menuStyle == PipConstants.MENU_STYLE_IOS;
-                boolean perfMode = iosMode && cfg.iosRenderMode == PipConstants.IOS_RENDER_PERFORMANCE;
-                boolean transport = iosMode && view.getTag(TAG_ORIGINAL_ACTION) != null;
-                if (transport || (iosMode && !perfMode)) {
-                    if (action == MotionEvent.ACTION_DOWN) {
-                        glassPressed = true;
+                if (!cfg.globalEnabled) return false;
+                int action = event.getActionMasked();
+                if (cfg.menuStyle == PipConstants.MENU_STYLE_IOS || glassPressed) {
+                    boolean down = action == MotionEvent.ACTION_DOWN;
+                    boolean outside = action == MotionEvent.ACTION_MOVE && (event.getX() < 0 || event.getY() < 0
+                            || event.getX() >= view.getWidth() || event.getY() >= view.getHeight());
+                    boolean release = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || outside;
+                    if (!down && !(glassPressed && release)) return false;
+                    glassPressed = down;
+                    if (down) {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        if (cfg.iosRenderMode == PipConstants.IOS_RENDER_PERFORMANCE) {
+                            pressedAlpha = view.getAlpha();
+                            view.setAlpha(pressedAlpha * .84f);
+                            return false;
+                        }
+                    } else if (pressedAlpha >= 0f) {
+                        view.setAlpha(pressedAlpha);
+                        pressedAlpha = -1f;
+                        return false;
+                    }
+                    if (cfg.iosRenderMode == PipConstants.IOS_RENDER_VISUAL) {
                         PressMotion motion = pressMotion(view);
-                        if (transport) motion.transportTarget(true, false, skipDir);
-                        else motion.target(true);
-                    } else if (glassPressed && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
-                            || (action == MotionEvent.ACTION_MOVE && (event.getX() < 0 || event.getY() < 0
-                            || event.getX() >= view.getWidth() || event.getY() >= view.getHeight())))) {
-                        glassPressed = false;
-                        PressMotion motion = pressMotion(view);
-                        if (transport) motion.transportTarget(false, action == MotionEvent.ACTION_UP, skipDir);
-                        else motion.target(false);
+                        if (view.getTag(TAG_ORIGINAL_ACTION) != null) {
+                            Object dir = view.getTag(TAG_SKIP_DIR);
+                            motion.transportTarget(down, action == MotionEvent.ACTION_UP, dir instanceof Integer ? (Integer)dir : 0);
+                        } else motion.target(down);
                     }
                     return false;
                 }
-                float effPressScale = iosMode ? (perfMode ? 0.93f : 0.88f) : pressScale;
-                long effDownMs = iosMode ? (perfMode ? 60L : 80L) : 85L;
-                long effUpMs = iosMode ? (perfMode ? 120L : 240L) : upDurationMs;
-                float effOvershoot = iosMode ? (perfMode ? 0f : 1.85f) : overshoot;
 
                 if (action == MotionEvent.ACTION_DOWN) {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     view.animate().cancel();
-                    Drawable bg = view.getBackground();
-                    if (bg instanceof IosLiquidGlassDrawable) {
-                        ((IosLiquidGlassDrawable) bg).setPressFraction(1f);
-                    }
                     view.animate()
-                            .scaleX(effPressScale)
-                            .scaleY(effPressScale)
+                            .scaleX(pressScale)
+                            .scaleY(pressScale)
                             .alpha(0.84f)
-                            .setDuration(effDownMs)
+                            .setDuration(85L)
                             .setInterpolator(new DecelerateInterpolator(1.6f))
                             .start();
                 } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                     view.animate().cancel();
-                    Drawable bg = view.getBackground();
-                    if (bg instanceof IosLiquidGlassDrawable) {
-                        ((IosLiquidGlassDrawable) bg).setPressFraction(0f);
-                    }
-                    android.view.animation.Interpolator upInterp = (effOvershoot > 0f)
-                            ? new OvershootInterpolator(effOvershoot)
+                    android.view.animation.Interpolator upInterp = (overshoot > 0f)
+                            ? new OvershootInterpolator(overshoot)
                             : new DecelerateInterpolator(1.4f);
                     view.animate()
                             .scaleX(1f)
                             .scaleY(1f)
                             .rotation(0f)
                             .alpha(1f)
-                            .setDuration(effUpMs)
+                            .setDuration(upDurationMs)
                             .setInterpolator(upInterp)
                             .start();
                 }

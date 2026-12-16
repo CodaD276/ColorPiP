@@ -1,0 +1,36 @@
+<resources>
+    <string name="tour_name">Quick tour</string>
+    <string name="tour_time">About 45 sec</string>
+    <string name="tour_next">Next</string>
+    <string name="tour_done">Get started</string>
+    <string name="tour_skip">Use app</string>
+    <string name="tour_prev">Back</string>
+    <string name="tour_head_1">Check activation</string>
+    <string name="tour_head_2">Adjust your window</string>
+    <string name="tour_head_3">Customize an app</string>
+    <string name="tour_head_4">Find your settings</string>
+    <string name="tour_head_5">Get help</string>
+    <string name="tour_body_1">Enable ColorPiP in LSPosed. Select System Framework, System UI and the system launcher. For Bilibili features, also select your client. Check status at the top right of Home.</string>
+    <string name="tour_body_2">Drag the preview, then fine-tune size and position below. In the iOS layout, select individual controls to adjust them.</string>
+    <string name="tour_body_3">Tap an app to customize layout, playback and captions. Tap the compatibility badge next to Bilibili for version details.</string>
+    <string name="tour_body_4">Set landscape size and margins in Window and margins. For gestures and iOS material quality, open PiP controls and gestures.</string>
+    <string name="tour_body_5">Run Diagnostics again if something goes wrong. Preview redacted feedback before copying it. Replay this tour under Settings › More.</string>
+    <string name="scope_player_note">For in-app enhancements, select this client in LSPosed (%1$s). If there is no response, open the app and check again.</string>
+    <string name="landscape_size">Landscape size</string>
+    <string name="landscape_follow">Use existing ratios</string>
+    <string name="landscape_separate">Set separately</string>
+    <string name="landscape_note">Only applies when the phone is horizontal. Estimates use 16∶9 video. Available space and controls may limit the result.</string>
+    <string name="landscape_app">Only landscape size changes for this app. Portrait and playback settings stay unchanged.</string>
+    <string name="landscape_minimum">Raised to minimum size</string>
+    <string name="landscape_capped">Limited by available space</string>
+    <string name="landscape_result">%1$d × %2$d px · %3$s%% of available area</string>
+    <string name="edge_units">Margin units</string>
+    <string name="edge_fixed">Fixed dp</string>
+    <string name="edge_relative">Short side %</string>
+    <string name="edge_note">The dashed line marks the movement limit for both snapping and free movement. System insets are separate.</string>
+    <string name="edge_result">%1$d px · %2$s dp · %3$s%% of short side</string>
+    <string name="edge_constraint">Outside the usual range. The original value is kept until you adjust it.</string>
+    <string name="edge_input_range">Enter a value from %1$s to %2$s</string>
+    <string name="edge_less">Decrease %1$s</string>
+    <string name="edge_more">Increase %1$s</string>
+</resources>

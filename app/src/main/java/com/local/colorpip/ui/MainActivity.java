@@ -127,6 +127,8 @@ public class MainActivity extends AppearanceActivity {
     private ImageView searchClearView;
     private int pingGeneration;
     private boolean legacyPip;
+    private QuickTour tour;
+    private TextView windowSettingsRow;
 
     private ListView listView;
     private AppListAdapter listAdapter;
@@ -167,6 +169,8 @@ public class MainActivity extends AppearanceActivity {
         else registerReceiver(packageChanges, changes);
         if (studio.current() == 1) loadAppsAsync();
         else loadProfileNames();
+        tour = new QuickTour(this, palette, this::showTourPage);
+        tour.openIfNeeded(savedInstanceState);
     }
 
     // Only the explicit profiles need a label in the home scope picker.
@@ -194,6 +198,7 @@ public class MainActivity extends AppearanceActivity {
     @Override
     protected void onDestroy() {
         ++pingGeneration;
+        tour.close();
         mainHandler.removeCallbacksAndMessages(null);
         if (appSheet != null) appSheet.close();
         unregisterReceiver(packageChanges);
@@ -341,6 +346,7 @@ public class MainActivity extends AppearanceActivity {
         if (listView.getChildCount() > 0) out.putInt("top", listView.getChildAt(0).getTop());
         out.putInt("settings", settings.getScrollY());
         editor.saveState(out);
+        tour.saveState(out);
         if (appSheet != null) appSheet.saveState(out);
     }
 
@@ -412,6 +418,25 @@ public class MainActivity extends AppearanceActivity {
         return pkg;
     }
 
+    private void showTourPage(int step) {
+        // Switch the real pages without entering an editing session or committing any changes.
+        int page = step <= 1 ? 0 : step == 2 ? 1 : 2;
+        if (page == 0 && studio.current() != 0) editor.reload();
+        studio.show(page);
+        if (page == 1) loadAppsAsync();
+        if (page == 2) settings.post(() -> {
+            if (!tour.at(step)) return;
+            int top = 0;
+            if (step == 3) {
+                android.graphics.Rect bounds = new android.graphics.Rect();
+                windowSettingsRow.getDrawingRect(bounds);
+                settings.offsetDescendantRectToMyCoords(windowSettingsRow, bounds);
+                top = bounds.top - palette.dp(30);
+            }
+            settings.scrollTo(0, top);
+        });
+    }
+
     private void showAppActions(AppEntry app) {
         boolean custom = prefsStore.hasAppOverride(app.packageName);
         boolean layout = prefsStore.getConfigForPackage(app.packageName).hasLayoutOverride;
@@ -420,11 +445,13 @@ public class MainActivity extends AppearanceActivity {
             editor.open(app.packageName, app.label);
             switchPage(0);
         });
+        WindowSheet.landscapeOption(this, palette, sheet, app.packageName);
         sheet.option(getString(R.string.app_features), R.drawable.ic_cp_tool, getString(R.string.app_features_note), false,
                 () -> openAppConfigSheet(app));
         if (app.support != null) {
             sheet.option(getString(R.string.bili_version_link), R.drawable.ic_cp_info, app.support.displayVersion(this),
                     false, () -> SupportSheet.show(this, palette, app.support));
+            sheet.note(getString(R.string.scope_player_note, app.packageName));
         }
         if (custom || prefsStore.hasSavedProfile(app.packageName)) sheet.danger(custom ? getString(R.string.reset_app) : getString(R.string.clear_disabled), () -> restoreApp(app.packageName, app.label, this::notifySaved));
         sheet.show();
@@ -538,7 +565,7 @@ public class MainActivity extends AppearanceActivity {
         settingRow(options, getString(R.string.appearance), R.drawable.ic_cp_sun, appearanceLabels[appearance()], this::showAppearance);
         settingRow(options, getString(R.string.language_entry), R.drawable.ic_cp_language,
                 AppLanguage.description(this, AppLanguage.choice(this)), () -> AppLanguage.show(this, palette));
-        settingRow(options, getString(R.string.window_margins), R.drawable.ic_cp_window, "", this::showWindowSettings);
+        windowSettingsRow = settingRow(options, getString(R.string.window_margins), R.drawable.ic_cp_window, "", this::showWindowSettings);
         menuStyleValue = settingRow(options, getString(R.string.menu_gestures), R.drawable.ic_cp_move,
                 menuLabels[g.menuStyle], this::showMenuSettings);
         settingRow(options, getString(R.string.playback_captions), R.drawable.ic_cp_play, "", this::showPlaybackSettings);
@@ -547,6 +574,8 @@ public class MainActivity extends AppearanceActivity {
         LinearLayout more = group(body, false);
         settingRow(more, getString(R.string.sandbox), R.drawable.ic_cp_box, "",
                 () -> startActivity(new Intent(this, PipSandboxActivity.class)));
+        settingRow(more, getString(R.string.tour_name), R.drawable.ic_cp_play, getString(R.string.tour_time),
+                () -> tour.start());
         settingRow(more, getString(R.string.backups), R.drawable.ic_cp_restore, "", this::showBackupSettings);
         settingRow(more, getString(R.string.about_colorpip), R.drawable.ic_cp_info, PipConstants.MODULE_VERSION_NAME,
                 () -> AboutSheet.show(this, palette));
@@ -578,6 +607,9 @@ public class MainActivity extends AppearanceActivity {
             switchPage(0);
             editor.showRange();
         });
+        WindowSheet.landscapeOption(this, palette, sheet, null);
+        sheet.option(getString(R.string.edge_margin), R.drawable.ic_cp_move, WindowSheet.edgeLabel(g),
+                false, () -> WindowSheet.edge(this, palette));
         LinearLayout card = group(sheet.content(), true);
         IosSwitchView[] tiny = new IosSwitchView[1];
         tiny[0] = SettingRows.addSwitchRow(card, palette, getString(R.string.allow_tiny), null, g.allowTinyPip, enabled -> {
@@ -596,10 +628,6 @@ public class MainActivity extends AppearanceActivity {
         SettingRows.addSwitchRow(card, palette, getString(R.string.remember_size),
                 getString(legacyPip ? R.string.legacy_size_note : R.string.remember_size_note), g.rememberPipSize,
                 value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_REMEMBER_PIP_SIZE, value)));
-        divide(card);
-        SettingRows.addSliderRow(card, palette, getString(R.string.edge_margin), 0, 24, g.edgeMarginDp,
-                PipConstants.DEFAULT_EDGE_MARGIN_DP, value -> value + " dp",
-                value -> writeSetting(prefsStore.putInt(PipConstants.KEY_EDGE_MARGIN_DP, value)));
         divide(card);
         SettingRows.addSwitchRow(card, palette, getString(R.string.unlock_ratio), getString(R.string.unlock_ratio_note), g.unlockAspectRatio,
                 value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_UNLOCK_ASPECT_RATIO, value)));
@@ -624,16 +652,31 @@ public class MainActivity extends AppearanceActivity {
                 prefsStore.raw().getInt(PipConstants.KEY_MENU_APPEARANCE, appearance()),
                 mode -> writeSetting(prefsStore.putInt(PipConstants.KEY_MENU_APPEARANCE, mode)));
         divide(ios);
+        LinearLayout optics = new LinearLayout(this);
+        optics.setOrientation(LinearLayout.VERTICAL);
+        TextView staticNote = SettingRows.sectionFooter(this, palette, getString(R.string.static_material_note));
+        staticNote.setPadding(palette.unit(4), 0, palette.unit(4), palette.dp(12));
+        SettingRows.IntValueCallback showOptics = mode -> {
+            boolean visual = mode == PipConstants.IOS_RENDER_VISUAL;
+            optics.setVisibility(visual ? View.VISIBLE : View.GONE);
+            staticNote.setVisibility(visual ? View.GONE : View.VISIBLE);
+        };
         SettingRows.addSegmentedRow(ios, palette, getString(R.string.control_material), getResources().getStringArray(R.array.ios_render_labels), g.iosRenderMode,
-                index -> writeSetting(prefsStore.putInt(PipConstants.KEY_IOS_RENDER_MODE, index)));
-        divide(ios);
+                index -> {
+                    if (writeSetting(prefsStore.putInt(PipConstants.KEY_IOS_RENDER_MODE, index)))
+                        showOptics.onValueChanged(index);
+                });
+        ios.addView(staticNote);
+        ios.addView(optics);
+        showOptics.onValueChanged(g.iosRenderMode);
+        divide(optics);
         PipGlassProfile.Control blur = PipGlassProfile.Control.BACKDROP_BLUR;
-        SettingRows.addSliderRow(ios, palette, getString(blur.label),
+        SettingRows.addSliderRow(optics, palette, getString(blur.label),
                 blur.sliderPosition(blur.minValue()), blur.sliderPosition(blur.maxValue()),
                 blur.sliderPosition(g.glassProfile.percent(blur)), blur.sliderPosition(blur.defaultValue),
                 blur::sliderLabel, position -> writeSetting(prefsStore.putInt(blur.key, blur.rawAtPosition(position))));
-        divide(ios);
-        SettingRows.addSwitchRow(ios, palette, getString(R.string.refraction), getString(R.string.six_controls), g.videoRefraction,
+        divide(optics);
+        SettingRows.addSwitchRow(optics, palette, getString(R.string.refraction), getString(R.string.six_controls), g.videoRefraction,
                 value -> writeSetting(prefsStore.putBoolean(PipConstants.KEY_VIDEO_REFRACTION, value)));
         divide(ios);
         LinearLayout fixedSeek = new LinearLayout(this);

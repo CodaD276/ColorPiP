@@ -17,6 +17,23 @@ public final class PipSizing {
 
     public static int[] dimensions(int displayW, int displayH, int safeW, int safeH, float aspect,
                                    float fraction, float density, float textUnit, boolean allowTiny) {
+        if (displayW > displayH) {
+            // Only device rotation selects this branch. A wide movie in portrait keeps the old limits.
+            boolean tall = aspect < 1f;
+            double target = tall ? safeH * fraction * aspect
+                    : displayH * fraction * Math.sqrt(aspect / REFERENCE_ASPECT);
+            double minW = allowTiny ? 64 * density : Math.max((tall ? 112 : 178) * density, 10 * textUnit);
+            double minH = allowTiny ? 48 * density : Math.max((tall ? 145 : 114) * density, 7.5 * textUnit);
+            double area = .25 * safeW * safeH;
+            double cap = Math.min(Math.min(.52 * safeW, .8 * safeH * aspect), Math.sqrt(area * aspect));
+            double width = Math.min(cap, Math.max(target, Math.max(minW, minH * aspect)));
+            int w = (int) Math.round(width), h = Math.round(w / aspect);
+            if (w > .52 * safeW || h > .8 * safeH || (long) w * h > area) {
+                w = (int) width;
+                h = (int) (width / aspect);
+            }
+            return new int[]{Math.max(1, w), Math.max(1, h)};
+        }
         float shortSide = Math.min(displayW, displayH);
         float areaWidth = (float) Math.sqrt(aspect / REFERENCE_ASPECT);
         float desired = shortSide * fraction * areaWidth;
@@ -31,10 +48,23 @@ public final class PipSizing {
     // Convert the portrait height preference into the area-based unit used for
     // normal PiP sizes. dimensions() still clips both axes to Shell's safe area.
     public static float maximumFraction(int displayW, int displayH, float aspect, float configured) {
-        if (aspect >= 1f) return configured;
+        if (displayW > displayH || aspect >= 1f) return configured;
         float heightFraction = displayH * configured * (float) Math.sqrt(aspect * REFERENCE_ASPECT)
                 / Math.min(displayW, displayH);
         return Math.max(configured, heightFraction);
+    }
+
+    public static float fractionFor(int width, int height, int displayW, int displayH, int safeH) {
+        if (displayW > displayH && width < height) return height / (float) Math.max(1, safeH);
+        return fractionFor(width, height, Math.min(displayW, displayH));
+    }
+
+    public static float edgeDistance(int shortSide, float density, boolean relative, int value) {
+        return relative ? shortSide * value / 10000f : value * density / 10f;
+    }
+
+    public static int edgePx(int displayW, int displayH, float density, boolean relative, int value) {
+        return Math.round(edgeDistance(Math.min(displayW, displayH), density, relative, value));
     }
 
     public static float fractionFor(int width, int height, int shortSide) {

@@ -79,12 +79,16 @@ final class PipCanvas extends View {
         // single hardware layer across indicator frames. Only trial needs layers.
         if (editor.trying && scene == null) scene = new LakeScene(getResources());
         Bitmap next = editor.trying ? scene.landscape : lake;
-        if (editor.ios() && editor.config.videoRefraction && next != backdrop) {
+        boolean sample = editor.config.menuOpticsEnabled();
+        if (!sample) {
+            backdrop = null;
+            java.util.Arrays.fill(shaders, null);
+        } else if (next != backdrop) {
             backdrop = next;
             for (int i = CLOSE; i <= TRACK; i++)
                 shaders[i] = new BitmapShader(backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         }
-        setLayerType(editor.trying || !editor.ios() ? LAYER_TYPE_NONE : LAYER_TYPE_HARDWARE, null);
+        setLayerType(!editor.trying && sample ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE, null);
         cancelSeek();
         playing = enlarged = false;
         seconds = 40;
@@ -94,6 +98,7 @@ final class PipCanvas extends View {
     void configure(boolean lightMenu) {
         PipConfig config = editor.config;
         resetPreview();
+        if (!config.menuGlassEnabled()) java.util.Arrays.fill(glass, null);
         if (!editor.ios()) return;
         switch (config.seekStepSec) {
             case 5: skipIcons(R.drawable.ic_ios_back_5, R.drawable.ic_ios_fwd_5); break;
@@ -102,7 +107,7 @@ final class PipCanvas extends View {
             case 30: skipIcons(R.drawable.ic_ios_back_30, R.drawable.ic_ios_fwd_30); break;
             default: skipIcons(R.drawable.ic_ios_back, R.drawable.ic_ios_fwd);
         }
-        if (!config.videoRefraction) {
+        if (!config.menuGlassEnabled()) {
             flatTint = Math.min(255, Math.round(128 * config.glassProfile.tintGain(lightMenu))) << 24;
             return;
         }
@@ -111,6 +116,7 @@ final class PipCanvas extends View {
             if (glass[i] == null || glassMode != config.iosRenderMode)
                 glass[i] = i == TRACK ? IosLiquidGlassDrawable.forPillTrack(config.iosRenderMode, p.density)
                         : IosLiquidGlassDrawable.forCircleButton(config.iosRenderMode, p.density);
+            if (glass[i].hasBackdrop() && backdrop == null) glass[i].setBackdropShader(null);
             glass[i].setGlassProfile(config.glassProfile);
             glass[i].setLightAppearance(lightMenu);
         }
@@ -130,11 +136,11 @@ final class PipCanvas extends View {
 
     private int[] dimensions(float aspect, int percent) {
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        int edge = p.dp(editor.config.edgeMarginDp);
+        int edge = editor.config.edgePx(dm.widthPixels, dm.heightPixels, p.density);
         Insets cut = editor.insets;
         return PipSizing.dimensions(dm.widthPixels, dm.heightPixels,
-                Math.max(1, dm.widthPixels - Math.max(edge * 2, cut.left + cut.right)),
-                Math.max(1, dm.heightPixels - Math.max(edge * 4, cut.top + cut.bottom)),
+                Math.max(1, dm.widthPixels - (edge * 2 + cut.left + cut.right)),
+                Math.max(1, dm.heightPixels - (edge * 2 + cut.top + cut.bottom)),
                 aspect, percent / 100f, p.density,
                 TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, dm), editor.config.allowTinyPip);
     }
@@ -255,11 +261,13 @@ final class PipCanvas extends View {
         canvas.save();
         canvas.translate(b.x, b.y);
         IosLiquidGlassDrawable surface = glass[i];
-        if (editor.config.videoRefraction) {
-            matrix.setScale(scale, scale);
-            matrix.postTranslate(dx - b.x, dy - b.y);
-            shaders[i].setLocalMatrix(matrix);
-            surface.setBackdropShader(shaders[i]);
+        if (surface != null) {
+            if (shaders[i] != null) {
+                matrix.setScale(scale, scale);
+                matrix.postTranslate(dx - b.x, dy - b.y);
+                shaders[i].setLocalMatrix(matrix);
+                surface.setBackdropShader(shaders[i]);
+            }
             surface.setBounds(0, 0, b.w, b.h);
             surface.draw(canvas);
         } else {

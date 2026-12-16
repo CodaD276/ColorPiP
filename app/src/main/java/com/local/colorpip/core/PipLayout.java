@@ -51,6 +51,29 @@ public final class PipLayout {
         return appKey(pkg, i == RADIUS ? SUFFIX_CORNER_DP : ":" + KEYS[i]);
     }
 
+    static String landscapeKey(String pkg, int i) {
+        String key = "landscape_" + KEYS[i];
+        return pkg == null ? key : appKey(pkg, ":" + key);
+    }
+
+    static int[] readLandscape(PipConfig.Values prefs, String pkg) {
+        int[] ratios = new int[3];
+        int found = 0;
+        for (int i = MIN; i <= MAX; i++) {
+            ratios[i] = prefs.number(landscapeKey(pkg, i), -1, PipSizing.MIN_PERCENT, 100);
+            if (ratios[i] >= 0) found++;
+        }
+        if (found == 0) return null;
+        if (found == 3 && ordered(ratios)) return ratios;
+        if (prefs.unchecked != null) throw new IllegalArgumentException("landscape limits");
+        return null;
+    }
+
+    static boolean ordered(int[] ratios) {
+        return ratios.length == 3 && ratios[MIN] >= PipSizing.MIN_PERCENT && ratios[MAX] <= 100
+                && ratios[MIN] <= ratios[SIZE] && ratios[SIZE] <= ratios[MAX];
+    }
+
     private final int[] values;
     public final boolean customControls;
 

@@ -79,12 +79,14 @@ public final class PrefsStore {
     public ImportResult resetGlobalToDefaults() {
         SharedPreferences.Editor ed = prefs.edit();
         writeGlobalDefaults(ed);
+        ed.remove(PipConstants.KEY_EDGE_TENTHS).remove(PipConstants.KEY_EDGE_BPS);
         for (int i = PipLayout.X; i <= PipLayout.THICKNESS; i++) ed.remove(PipLayout.key(null, i));
         return commit(ed, "reset_defaults");
     }
 
     private static void writeGlobalDefaults(SharedPreferences.Editor ed) {
         PipGlassProfile.DEFAULT.writeTo(ed);
+        writeLandscape(ed, null, new int[]{58, 68, 88});
         ed.putBoolean(PipConstants.KEY_GLOBAL_ENABLED, PipConstants.DEFAULT_GLOBAL_ENABLED)
                 .putInt(PipConstants.KEY_CORNER_RADIUS_DP, PipConstants.DEFAULT_CORNER_RADIUS_DP)
                 .putInt(PipConstants.KEY_DEFAULT_WIDTH_PCT, PipConstants.DEFAULT_WIDTH_PCT)
@@ -192,12 +194,7 @@ public final class PrefsStore {
         boolean create = pkg != null && !current.hasLayoutOverride;
         if (!create && before.equals(draft)) return ImportResult.SAVED;
         SharedPreferences.Editor ed = prefs.edit();
-        if (create) {
-            ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), true);
-            ed.remove(PipConstants.appKey(pkg, PipConfig.LAYOUT));
-            if (!current.hasPlaybackOverride)
-                ed.putBoolean(PipConstants.appKey(pkg, PipConfig.PLAYBACK), false);
-        }
+        if (create) enableLayout(ed, pkg, current);
         for (int i = PipLayout.MIN; i <= PipLayout.THICKNESS; i++) {
             if (pkg != null && (i == PipLayout.MIN || i == PipLayout.MAX)) continue;
             if (current.menuStyle != PipConstants.MENU_STYLE_IOS && i >= PipLayout.scale(PipLayout.CLOSE)) continue;
@@ -211,6 +208,51 @@ public final class PrefsStore {
                 : before.get(PipLayout.MAX) != draft.get(PipLayout.MAX) ? PipConstants.KEY_MAX_WIDTH_PCT
                 : "layout";
         return commit(ed, pkg == null ? changed : PipConstants.appKey(pkg, ":" + changed));
+    }
+
+    private static void enableLayout(SharedPreferences.Editor ed, String pkg, PipConfig current) {
+        ed.putBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), true);
+        ed.remove(PipConstants.appKey(pkg, PipConfig.LAYOUT));
+        if (!current.hasPlaybackOverride) ed.putBoolean(PipConstants.appKey(pkg, PipConfig.PLAYBACK), false);
+    }
+
+    private static void writeLandscape(SharedPreferences.Editor ed, String pkg, int[] values) {
+        for (int i = PipLayout.MIN; i <= PipLayout.MAX; i++) {
+            String key = PipLayout.landscapeKey(pkg, i);
+            if (values == null) ed.remove(key);
+            else ed.putInt(key, values[i]);
+        }
+    }
+
+    public ImportResult saveLandscape(String pkg, int[] values) {
+        if (values != null && !PipLayout.ordered(values)) return ImportResult.INVALID;
+        SharedPreferences.Editor ed = prefs.edit();
+        writeLandscape(ed, pkg, values);
+        if (pkg != null) {
+            String enabled = PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE);
+            if (values != null && !hasAppOverride(pkg)) {
+                // A landscape-only edit must not reactivate dormant portrait or playback choices.
+                ed.putBoolean(enabled, true)
+                        .putBoolean(PipConstants.appKey(pkg, PipConfig.LAYOUT), false)
+                        .putBoolean(PipConstants.appKey(pkg, PipConfig.PLAYBACK), false);
+            } else if (values == null) {
+                PipConfig current = getConfigForPackage(pkg);
+                if (!current.hasLayoutOverride && !current.hasPlaybackOverride) ed.putBoolean(enabled, false);
+            }
+        }
+        return commit(ed, PipLayout.landscapeKey(pkg, PipLayout.SIZE));
+    }
+
+    public ImportResult saveEdge(boolean relative, int value) {
+        if (value < 0 || value > (relative ? 2500 : 240)) return ImportResult.INVALID;
+        SharedPreferences.Editor ed = prefs.edit().remove(PipConstants.KEY_EDGE_TENTHS)
+                .remove(PipConstants.KEY_EDGE_BPS);
+        if (relative) ed.putInt(PipConstants.KEY_EDGE_BPS, value);
+        else {
+            ed.putInt(PipConstants.KEY_EDGE_MARGIN_DP, Math.round(value / 10f));
+            if (value % 10 != 0) ed.putInt(PipConstants.KEY_EDGE_TENTHS, value);
+        }
+        return commit(ed, PipConstants.KEY_EDGE_MARGIN_DP);
     }
 
     public ImportResult putInt(String key, int value) {
@@ -277,7 +319,7 @@ public final class PrefsStore {
             boolean geometry = changes.containsKey(PipConstants.SUFFIX_CORNER_DP)
                     || changes.containsKey(PipConstants.SUFFIX_DEFAULT_WIDTH_PCT);
             if (geometry) ed.remove(PipConstants.appKey(pkg, PipConfig.LAYOUT));
-            else if (!current.hasLayoutOverride && !hasSavedLayout(pkg))
+            else if (!current.hasLayoutOverride && !hasPortraitLayout(pkg))
                 ed.putBoolean(PipConstants.appKey(pkg, PipConfig.LAYOUT), false);
             if (playback) ed.remove(PipConstants.appKey(pkg, PipConfig.PLAYBACK));
             else if (geometry || current.hasLayoutOverride || hasSavedLayout(pkg))
@@ -299,6 +341,10 @@ public final class PrefsStore {
     }
 
     private boolean hasSavedLayout(String pkg) {
+        return prefs.contains(PipLayout.landscapeKey(pkg, PipLayout.SIZE)) || hasPortraitLayout(pkg);
+    }
+
+    private boolean hasPortraitLayout(String pkg) {
         for (int i = PipLayout.SIZE; i <= PipLayout.THICKNESS; i++)
             if (i != PipLayout.MAX && prefs.contains(PipLayout.key(pkg, i))) return true;
         return false;

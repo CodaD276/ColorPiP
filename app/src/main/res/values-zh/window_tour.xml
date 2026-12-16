@@ -1,0 +1,36 @@
+<resources>
+    <string name="tour_name">新手导览</string>
+    <string name="tour_time">约 45 秒</string>
+    <string name="tour_next">下一步</string>
+    <string name="tour_done">开始使用</string>
+    <string name="tour_skip">直接使用</string>
+    <string name="tour_prev">上一步</string>
+    <string name="tour_head_1">先确认模块生效</string>
+    <string name="tour_head_2">在首页调整小窗</string>
+    <string name="tour_head_3">为应用单独设置</string>
+    <string name="tour_head_4">找到常用设置</string>
+    <string name="tour_head_5">诊断与反馈</string>
+    <string name="tour_body_1">在 LSPosed 启用 ColorPiP，勾选系统框架、系统界面和系统桌面。使用哔哩哔哩增强时，再勾选对应客户端。点首页右上角查看生效状态。</string>
+    <string name="tour_body_2">拖动预览粗调位置，在下方微调大小和位置。使用 iOS 布局时，还可以单独调整播放键、进度条等控件。</string>
+    <string name="tour_body_3">点应用名称可单独设置布局、播放和字幕。点哔哩哔哩旁的「特殊适配」查看版本和功能说明。</string>
+    <string name="tour_body_4">在「窗口与边距」调横屏大小和边距。在「小窗控件与手势」改手势，进入 iOS 布局可选控件材质档位。</string>
+    <string name="tour_body_5">遇到问题时，先去「诊断与修复」重新检测。需要反馈时，先预览脱敏内容，再复制给作者。可从「设置 › 更多」重看导览。</string>
+    <string name="scope_player_note">使用应用内增强时，请在 LSPosed 中勾选此客户端（%1$s）。若未收到回执，先打开此应用再检测。</string>
+    <string name="landscape_size">手机横屏时</string>
+    <string name="landscape_follow">沿用原比例</string>
+    <string name="landscape_separate">单独设置</string>
+    <string name="landscape_note">仅在手机横过来时生效。按 16∶9 视频估算，实际尺寸受可用空间和控件布局限制。</string>
+    <string name="landscape_app">仅调整此应用的横屏大小，竖屏和播放设置保持不变。</string>
+    <string name="landscape_minimum">已按最小可用尺寸调整</string>
+    <string name="landscape_capped">已达可用空间上限</string>
+    <string name="landscape_result">%1$d × %2$d px　·　占可用面积 %3$s%%</string>
+    <string name="edge_units">边距单位</string>
+    <string name="edge_fixed">固定 dp</string>
+    <string name="edge_relative">按短边比例</string>
+    <string name="edge_note">虚线表示窗口可到达的边界。吸附和自由悬停都生效，系统保留区另计。</string>
+    <string name="edge_result">%1$d px　·　%2$s dp　·　短边的 %3$s%%</string>
+    <string name="edge_constraint">超过常规范围。保留当前值，调整后按新单位保存。</string>
+    <string name="edge_input_range">请输入 %1$s 至 %2$s</string>
+    <string name="edge_less">减小%1$s</string>
+    <string name="edge_more">增大%1$s</string>
+</resources>

@@ -34,6 +34,10 @@ final class StudioSheet extends Dialog {
     private LinearLayout choices;
 
     StudioSheet(Activity owner, ThemePalette palette, String title) {
+        this(owner, palette, title, false);
+    }
+
+    StudioSheet(Activity owner, ThemePalette palette, String title, boolean showPage) {
         super(owner, R.style.SheetDialogTheme);
         p = palette;
         requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -42,7 +46,7 @@ final class StudioSheet extends Dialog {
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setDecorFitsSystemWindows(false);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        blur = window.getWindowManager().isCrossWindowBlurEnabled();
+        blur = !showPage && window.getWindowManager().isCrossWindowBlurEnabled();
         if (blur) {
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
@@ -50,7 +54,7 @@ final class StudioSheet extends Dialog {
             window.setAttributes(lp);
         }
         scrim = new FrameLayout(getContext());
-        scrim.setBackgroundColor(blur ? 0x3807142c : 0x6107142c);
+        scrim.setBackgroundColor(showPage ? 0x1807142c : blur ? 0x3807142c : 0x6107142c);
         scrim.setOnClickListener(v -> cancel());
         int radius = p.dp(32), button = p.dp(34), pad = radius - button / 2;
         int height = 2 * radius;
@@ -261,6 +265,14 @@ final class StudioSheet extends Dialog {
     }
 
     private TextView button(String text, int color, boolean primary, Runnable action) {
+        TextView button = actionButton(text, color, primary);
+        body.addView(button, inset(8));
+        button.setOnClickListener(v -> { dismiss(); action.run(); });
+        choices = null;
+        return button;
+    }
+
+    TextView actionButton(String text, int color, boolean primary) {
         TextView button = StudioChrome.label(getContext(), p, text, p.type(3.95f), color);
         if (primary) button.setTypeface(p.fontSemibold);
         button.setMinimumHeight(p.dp(50));
@@ -268,9 +280,6 @@ final class StudioSheet extends Dialog {
         button.setPadding(p.dp(6), p.dp(8), p.dp(6), p.dp(8));
         if (primary) FacetDrawable.apply(button, p, 18);
         else button.setBackground(UiDrawables.filledButtonBackground(p.searchFill, p.rowHighlight, p.dp(18)));
-        body.addView(button, inset(8));
-        button.setOnClickListener(v -> { dismiss(); action.run(); });
-        choices = null;
         return button;
     }
 
@@ -300,10 +309,29 @@ final class StudioSheet extends Dialog {
     void observeNumber(NumberHandler observer) { preview = observer; }
 
     void number(int now, int min, int max, String hint, NumberHandler apply, Runnable reset) {
+        number(now, min, max, 0, hint, apply, reset);
+    }
+
+    static String decimal(int amount, int decimals) {
+        return java.math.BigDecimal.valueOf(amount, decimals).stripTrailingZeros().toPlainString();
+    }
+
+    private int readAmount(int decimals) {
+        String text = input.getText().toString().trim().replace(',', '.').replace('٫', '.');
+        try {
+            return decimals == 0 ? Integer.parseInt(text)
+                    : new java.math.BigDecimal(text).movePointRight(decimals).intValueExact();
+        } catch (NumberFormatException | ArithmeticException invalid) {
+            return Integer.MIN_VALUE;
+        }
+    }
+
+    void number(int now, int min, int max, int decimals, String hint, NumberHandler apply, Runnable reset) {
         input = new EditText(getContext());
-        input.setInputType(InputType.TYPE_CLASS_NUMBER | (min < 0 ? InputType.TYPE_NUMBER_FLAG_SIGNED : 0));
+        input.setInputType(InputType.TYPE_CLASS_NUMBER | (min < 0 ? InputType.TYPE_NUMBER_FLAG_SIGNED : 0)
+                | (decimals > 0 ? InputType.TYPE_NUMBER_FLAG_DECIMAL : 0));
         input.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        input.setText(Integer.toString(now));
+        input.setText(decimal(now, decimals));
         input.setContentDescription(getContext().getString(R.string.numeric_input));
         input.setGravity(Gravity.CENTER);
         input.setTextColor(p.systemBlue);
@@ -320,15 +348,14 @@ final class StudioSheet extends Dialog {
         body.addView(error, inset(2));
         TextView done = button(getContext().getString(R.string.done), Color.WHITE, true, () -> {});
         done.setOnClickListener(v -> {
-            int n;
-            try { n = Integer.parseInt(input.getText().toString().trim()); }
-            catch (NumberFormatException e) { n = Integer.MIN_VALUE; }
+            int n = readAmount(decimals);
             if (n >= min && n <= max && apply.accept(n)) {
                 dismiss();
                 return;
             }
             FacetDrawable.pulse(v);
-            error.setText(n < min || n > max ? getContext().getString(R.string.enter_bounds, min, max) : getContext().getString(R.string.invalid_bounds));
+            error.setText(n < min || n > max ? getContext().getString(R.string.edge_input_range,
+                    decimal(min, decimals), decimal(max, decimals)) : getContext().getString(R.string.invalid_bounds));
             error.setVisibility(View.VISIBLE);
             error.announceForAccessibility(error.getText());
         });
@@ -337,9 +364,7 @@ final class StudioSheet extends Dialog {
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
             public void afterTextChanged(android.text.Editable s) {
                 error.setVisibility(View.GONE);
-                int n;
-                try { n = Integer.parseInt(s.toString().trim()); }
-                catch (NumberFormatException incomplete) { return; }
+                int n = readAmount(decimals);
                 if (preview != null && n >= min && n <= max) preview.accept(n);
             }
         });

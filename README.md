@@ -7,7 +7,7 @@
 <p align="center">Flexible sizing, glass controls, and playback gestures for ColorOS picture-in-picture.</p>
 
 <p align="center">
-  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.2 · GPL-3.0-only</strong>
+  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.3 · GPL-3.0-only</strong>
 </p>
 
 <p align="center">
@@ -17,6 +17,16 @@
   <a href="#build-from-source">Build</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
+
+## New in 1.10.3
+
+[Bilingual release notes](https://github.com/CodaD276/ColorPiP/releases/tag/v1.10.3)
+
+- **Returning to Bilibili**　Swiping along the gesture bar or choosing Bilibili in Recents now returns to the active player when available. This fixes cases where the feed opened with PiP still on top. In the vertical feed, controls could disappear and the next video could stay cropped to the old PiP size. ColorPiP also checks progress, subtitles and danmaku again when the video changes.
+- **Live streams**　Fixes room controls covering the stream, cropped or displaced video, and the room shifting down after expanding PiP on affected builds. PiP hides rankings, chat and separate live danmaku overlays. Text and effects embedded in the video remain visible. Regular videos keep their danmaku settings.
+- **Window and margins**　Set minimum, default and maximum sizes in Settings → Window and margins → Landscape size, or customize them per app. Watching a wide video with the phone upright still uses portrait sizing. Upgrades retain existing ratios within available space. Double-tapping or pinching to the maximum size centers PiP horizontally in the available area once. You can still drag it afterward.
+- **Control material**　Select the iOS layout in Settings → PiP controls and gestures. Speed uses static glass to skip video sampling and real-time lens calculations. Switch back to Quality to reuse saved blur, refraction and dispersion settings.
+- **Quick tour**　On first launch, follow the five steps or tap Use app to skip. Replay the tour from Settings → More → Quick tour.
 
 ## New in 1.10.2
 
@@ -56,17 +66,17 @@ ColorPiP recognizes the mainland, international and HD editions of Bilibili sepa
 
 | Feature | How it works |
 | --- | --- |
-| **Window sizing** | Resize portrait and landscape videos while preserving their aspect ratio. Set the edge margin to 0 dp for edge-to-edge sizing where space permits. |
+| **Window sizing** | Open Settings → Window and margins → Screen margin. Choose a fixed distance in dp or a percentage of the shorter screen edge. Both snapping and free movement respect the margin. System insets still apply at zero. |
 | **Menu appearance** | Choose classic or glass controls. The light, dark, and system options are independent of the settings theme. |
 | **Playback gestures** | Hold and drag the progress bar to seek relative to the current position, or use the skip buttons. With auto-close enabled, PiP stays open while a known next item loads. |
-| **Bilibili integration** | Keep subtitles and danmaku in PiP and return to the player from the floating window. |
+| **Bilibili integration** | Regular videos support subtitle and danmaku placement and a return to the player. Live PiP hides separate chat and danmaku layers. |
 
 ## Compatibility
 
 | Environment | Verification scope |
 | --- | --- |
-| **ColorOS 17** | Tested 1.10.2 RC4 on OPPO PMX110 (17.0.1.202) with Bilibili mainland 9.17.0. Tests covered entering PiP from Watch Later and video details, background audio in Listen mode, returning from Fluid Cloud and keeping playback position after closing PiP. Only selected interfaces were checked offline for 17.0.2.301. |
-| **ColorOS 16** | Offline checks covered PKB110 and PKX110 16.0.10.500 (CN), plus CPH2797 16.0.10.600 (EX). The PKX110 sample has a four-boolean menu method and a named launcher animator. Hardware verification is pending. |
+| **ColorOS 17** | Tests of 1.10.3 candidates on OPPO PMX110 (17.0.1.202) with Bilibili mainland 9.17.0 covered gesture switching, Recents, the vertical feed, Watch Later, Listen mode, Fluid Cloud, portrait and landscape streams, and a two-person live stream. Only selected interfaces were checked offline for 17.0.2.301. |
+| **ColorOS 16** | Offline checks covered PKB110 and PKX110 16.0.10.500 (CN), plus CPH2797 16.0.10.600 (EX). All three lack the dedicated interface used to correct the live room offset, so the system handles expansion. Device testing is pending. |
 | **Other devices** | Results may vary across models, foldables, regional firmware and player builds. |
 
 Some rotation, gesture animations, and player integrations use PiP2-specific interfaces. Live glass sampling and HDR depend on the firmware, player, and media. Diagnostics shows the active PiP engine, settings access, and hardware corner support.
@@ -89,7 +99,7 @@ Use Python 3, JDK 17+, Android SDK Platform 36, and Build Tools 36.0.0. Set `JAV
 python build.py
 ```
 
-The development APK is written to `dist/ColorPiP-v1.10.2-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
+The development APK is written to `dist/ColorPiP-v1.10.3-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
 
 [Offline verification](tests/README.md)
 

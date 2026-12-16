@@ -211,12 +211,13 @@
     <string name="allow_tiny_note">"继续缩小可能使字幕或弹幕难以阅读，部分控件可能隐藏。"</string>
     <string name="remember_size">"记住上次尺寸"</string>
     <string name="remember_size_note">"修改默认宽度后重置。"</string>
-    <string name="edge_margin">"贴边安全边距"</string>
+    <string name="edge_margin">"屏幕边距"</string>
     <string name="unlock_ratio">"放宽宽高比限制"</string>
     <string name="unlock_ratio_note">"适用于竖屏和超宽视频，需勾选「系统框架」。"</string>
     <string name="menu_layout">"小窗菜单布局"</string>
     <string name="control_appearance">"小窗控件外观"</string>
     <string name="control_material">"控件材质"</string>
+    <string name="static_material_note">"静态材质不取样视频画面。切回「偏重视觉」即可使用原有的背景模糊、折射和色散设置。"</string>
     <string name="refraction">"折射和色散"</string>
     <string name="six_controls">"应用于小窗的六个控件。"</string>
     <string name="seek_style">"进度条拖动方式"</string>

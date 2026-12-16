@@ -18,6 +18,12 @@ public final class ProcessProbe {
     private static final int TIMEOUT_MS = 1200;
     private static final String NAME = "version_name", CODE = "version_code", READY = "ready";
 
+    // Optional, versioned, closed vocabulary. Never return media identifiers or arbitrary app data.
+    private static final String VIDEO = "video_evidence_v1";
+    public static final int BRIDGE = 1, IN_PIP = 2, DECODER = 4, OUTPUT_COMPATIBLE = 8,
+            OPTICS_REQUESTED = 16, TRACK_CONFIG = 32, SUBTITLE_CONFIG = 64,
+            SCRIPTS_READY = 128, SCRIPTS_SKIPPED = 256;
+
     private ProcessProbe() {}
 
     public enum State { REPLIED, NO_REPLY, TIMEOUT, UNAVAILABLE }
@@ -28,13 +34,28 @@ public final class ProcessProbe {
         public final int versionCode;
         public final boolean ready;
         public final Boolean configReadable, aspectAttached, aspectUsed;
+        private final int video;
+
+        public String videoSummary() {
+            if (video < 0) return "";
+            return " bridgeEnabled=" + ((video & BRIDGE) != 0)
+                    + " bridgePiP=" + ((video & IN_PIP) != 0)
+                    + " opticsRequested=" + ((video & OPTICS_REQUESTED) != 0)
+                    + " decoderOutputContract=" + ((video & DECODER) == 0 ? "unseen"
+                            : (video & OUTPUT_COMPATIBLE) != 0 ? "matched" : "unavailable")
+                    + " danmakuConfigSeen=" + ((video & TRACK_CONFIG) != 0)
+                    + " subtitleConfigSeen=" + ((video & SUBTITLE_CONFIG) != 0)
+                    + " subtitleScriptPair=" + ((video & SCRIPTS_READY) != 0 ? "matched"
+                            : (video & SCRIPTS_SKIPPED) != 0 ? "skipped" : "unconfirmed");
+        }
 
         public Reply(State state, String versionName, int versionCode, boolean ready) {
-            this(state, versionName, versionCode, ready, null, null, null);
+            this(state, versionName, versionCode, ready, null, null, null, -1);
         }
 
         Reply(State state, String versionName, int versionCode, boolean ready,
-                Boolean configReadable, Boolean aspectAttached, Boolean aspectUsed) {
+                Boolean configReadable, Boolean aspectAttached, Boolean aspectUsed, int video) {
+            this.video = video;
             this.configReadable = configReadable;
             this.aspectAttached = aspectAttached;
             this.aspectUsed = aspectUsed;
@@ -63,6 +84,12 @@ public final class ProcessProbe {
 
     public static boolean respond(BroadcastReceiver receiver, Intent intent, boolean ready,
             Boolean readable, Boolean aspectAttached, Boolean aspectUsed) {
+        return respond(receiver, intent, ready, readable, aspectAttached, aspectUsed, null);
+    }
+
+    public static boolean respond(BroadcastReceiver receiver, Intent intent, boolean ready,
+            Boolean readable, Boolean aspectAttached, Boolean aspectUsed,
+            java.util.function.IntSupplier video) {
         if (!ACTION.equals(intent.getAction())) return false;
         if (receiver.isOrderedBroadcast() && ConfigSignals.trusted(receiver)) {
             Bundle status = new Bundle();
@@ -72,6 +99,7 @@ public final class ProcessProbe {
             if (readable != null) status.putBoolean("prefs_readable", readable);
             if (aspectAttached != null) status.putBoolean("aspect_attached", aspectAttached);
             if (aspectUsed != null) status.putBoolean("aspect_used", aspectUsed);
+            if (video != null) status.putInt(VIDEO, video.getAsInt());
             receiver.setResult(Activity.RESULT_OK, null, status);
         }
         return true;
@@ -145,7 +173,8 @@ public final class ProcessProbe {
             if (version != null && version.length() <= 48 && version.matches("[0-9][0-9a-zA-Z.+_-]*")
                     && code > 0 && ready instanceof Boolean)
                 return new Reply(State.REPLIED, version, code, (Boolean) ready,
-                        flag(data, "prefs_readable"), flag(data, "aspect_attached"), flag(data, "aspect_used"));
+                        flag(data, "prefs_readable"), flag(data, "aspect_attached"), flag(data, "aspect_used"),
+                        data.getInt(VIDEO, -1));
         }
         return new Reply(State.UNAVAILABLE);
     }

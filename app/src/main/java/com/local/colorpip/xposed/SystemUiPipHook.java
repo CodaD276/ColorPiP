@@ -176,7 +176,6 @@ public final class SystemUiPipHook {
     private static boolean pip2Available, legacyAvailable;
     private static volatile boolean pip2MenuAttached, legacyMenuAttached, closeAttached;
     private static volatile String lastMenu = "";
-    private static final PipWindow.Sizes SIZES = new PipWindow.Sizes();
 
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final ThreadLocal<Boolean> IN_OVERLAY_FADEOUT = new ThreadLocal<>();
@@ -213,6 +212,7 @@ public final class SystemUiPipHook {
         DiagLogBuffer.record("[SysUI]", initMsg);
 
         hookBoundsState(cl);
+        PipTaskReturn.install(cl);
         hookEntryPosition(cl);
         hookDisplayLayoutState(cl);
         hookSizeSpecSource(cl);
@@ -220,8 +220,6 @@ public final class SystemUiPipHook {
         hookSnapAlgorithm(cl);
         if (pip2MenuAttached) {
             hookPhoneShell(cl, PIP2, modern);
-            hookRotationSizing(cl);
-            hookDoubleTapPlayPause(cl);
             hookDesktopFreeFloat(cl);
             hookMotionHelper(cl);
             hookDismissTarget(cl);
@@ -338,6 +336,9 @@ public final class SystemUiPipHook {
     private static void hookPhoneShell(ClassLoader loader, String namespace, PhonePipMenu menu) {
         hookSurfaceHelper(loader, namespace);
         hookTouchHandler(loader, namespace);
+        hookRotationSizing(loader, namespace);
+        hookTapGesture(loader, namespace);
+        PipResize.hookPinch(loader, namespace);
         hookMenuController(menu.controller, namespace);
         if (PIP2.equals(namespace)) closeAttached = hookClose(menu.closeButton(loader, namespace));
         hookMenuVisibility(menu.view);
@@ -382,6 +383,22 @@ public final class SystemUiPipHook {
         if (legacyMenuAttached) {
             scopeEntry(cl, scope, LEGACY_PIP + ".PipTaskOrganizer", "onTaskAppeared", "startSwipePipToHome");
             scopeEntry(cl, scope, LEGACY_PIP + ".PipTransition", "augmentRequest", "startEnterAnimation");
+        }
+        // A reentry may bypass getDefaultSize and restore the *previous*
+        // display's scale. Keep Shell's saved snap anchor, replace only the size.
+        try {
+            Class<?> source = cl.loadClass("com.android.wm.shell.common.pip.PhoneSizeSpecSource");
+            XposedHelpers.findAndHookMethod(source, "getSizeForAspectRatio", Size.class, float.class,
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam param) {
+                            if (entering.get() == null || !getConfig().globalEnabled
+                                    || !(param.getResult() instanceof Size)) return;
+                            Size size = PipResize.reentry(param.thisObject, (Size)param.args[0], (Float)param.args[1]);
+                            if (size != null) param.setResult(size);
+                        }
+                    });
+        } catch (ClassNotFoundException | RuntimeException | LinkageError missing) {
+            XposedBridge.log(TAG + "Native reentry size");
         }
         XposedBridge.hookAllMethods(algorithm, "getEntryDestinationBoundsIgnoringKeepClearAreas", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
@@ -483,11 +500,13 @@ public final class SystemUiPipHook {
             XposedHelpers.findAndHookMethod(cls, "getScreenEdgeInsets", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    PipConfig cfg = reloadConfig(false);
-                    if (!cfg.globalEnabled) {
+                    PipConfig cfg = getConfig();
+                    if (!cfg.globalEnabled || !(param.getResult() instanceof Point)) {
                         return;
                     }
-                    int edgePx = dpToPx(resolveContext(param.thisObject), cfg.edgeMarginDp);
+                    Rect display = PipResize.display(param.thisObject);
+                    if (display == null) return;
+                    int edgePx = cfg.edgePx(display.width(), display.height(), density(resolveContext(param.thisObject)));
                     param.setResult(new Point(edgePx, edgePx));
                 }
             });
@@ -498,24 +517,33 @@ public final class SystemUiPipHook {
 
     // Only amend the size of Shell's rotation candidate. Shell still computes its
     // movement bounds, dock position and the transition from this same rectangle.
-    private static final ThreadLocal<Object> rotatingController = new ThreadLocal<>();
     private static Object rotationTask;
     private static Size preferredRotationSize;
     private static Size appliedRotationSize;
     private static float rotationAspect;
 
-    static void fitRotationBounds(Object owner, Rect candidate) {
+    static boolean fitRotationBounds(Object owner, Rect candidate) {
         Object state = getFieldValue(owner, "mPipBoundsState");
+        if (Boolean.TRUE.equals(callMethodZero(state, "isStashed"))) return false;
+        Object ratio = callMethodZero(state, "getAspectRatio");
+        if (!(ratio instanceof Float) || !validAspect((Float)ratio)) return false;
+        Object source = getFieldValue(state, "mSizeSpecSource");
+        if (source != null) {
+            Size desired = computeConfiguredSize(source, (Float)ratio, SizeKind.DEFAULT);
+            if (desired == null) return false; // Layout still changing. Keep Shell's candidate.
+            candidate.set(0, 0, desired.getWidth(), desired.getHeight());
+            return true;
+        }
+        // Fallback for hosts exposing only the platform endpoints.
         Object bounds = callMethodZero(state, "getBounds");
         Object minimum = callMethodZero(state, "getMinSize");
         Object maximum = callMethodZero(state, "getMaxSize");
-        Object ratio = callMethodZero(state, "getAspectRatio");
         Object token = callMethodZero(getFieldValue(owner, "mPipTransitionState"), "getPipTaskToken");
         if (!(bounds instanceof Rect) || !(minimum instanceof Point) || !(maximum instanceof Point)
-                || !(ratio instanceof Float) || token == null || ((Rect)bounds).isEmpty()) return;
+                || token == null || ((Rect)bounds).isEmpty()) return false;
         Rect current = (Rect)bounds;
         Point min = (Point)minimum, max = (Point)maximum;
-        if (min.x <= 0 || min.y <= 0 || min.x > max.x || min.y > max.y) return;
+        if (min.x <= 0 || min.y <= 0 || min.x > max.x || min.y > max.y) return false;
         Size size = new Size(current.width(), current.height());
         if (!token.equals(rotationTask) || rotationAspect != (Float)ratio || !size.equals(appliedRotationSize)) {
             rotationTask = token;
@@ -529,186 +557,125 @@ public final class SystemUiPipHook {
         else if (w > max.x || h > max.y) { w = max.x; h = max.y; }
         candidate.set(0, 0, w, h);
         appliedRotationSize = new Size(w, h);
+        return true;
     }
 
-    private static void hookRotationSizing(ClassLoader cl) {
-        Class<?> controller = XposedHelpers.findClassIfExists(
-                "com.android.wm.shell.pip2.phone.PipController", cl);
-        Class<?> algorithm = XposedHelpers.findClassIfExists(
-                "com.android.wm.shell.common.pip.PipBoundsAlgorithm", cl);
-        if (controller == null || algorithm == null) return;
+    // Shell computes the new travel and dock position from this rectangle.
+    // Select the destination display's preset before it does that calculation.
+    private static void hookRotationSizing(ClassLoader cl, String namespace) {
+        boolean legacy = LEGACY_PIP.equals(namespace);
         try {
-            Method rotate;
-            try {
-                rotate = PhonePipMenu.instanceVoid(controller, "updateBoundsOnDisplayChange", float.class);
-            } catch (NoSuchMethodException nativeRotation) {
-                return;
+            Class<?> controller = cl.loadClass(namespace + ".phone.PipController");
+            Class<?> algorithm = cl.loadClass("com.android.wm.shell.common.pip.PipBoundsAlgorithm");
+            Method rotate, destination;
+            if (legacy) {
+                rotate = controller.getDeclaredMethod("onDisplayRotationChanged", Context.class,
+                        Rect.class, Rect.class, Rect.class, int.class, int.class, int.class,
+                        cl.loadClass("android.window.WindowContainerTransaction"));
+                try {
+                    destination = algorithm.getDeclaredMethod("getMovementBounds", Rect.class, boolean.class);
+                } catch (NoSuchMethodException modern) {
+                    destination = algorithm.getDeclaredMethod("getMovementBounds", Rect.class, boolean.class,
+                            cl.loadClass("com.android.wm.shell.common.DisplayLayout"));
+                }
+            } else {
+                try {
+                    rotate = PhonePipMenu.instanceVoid(controller, "updateBoundsOnDisplayChange", float.class);
+                    destination = algorithm.getDeclaredMethod("getMovementBounds", Rect.class);
+                } catch (NoSuchMethodException older) {
+                    // ColorOS 16 PiP2 computes the destination inline and refreshes
+                    // movement bounds before the final snap, so refresh once more below.
+                    rotate = PhonePipMenu.instanceVoid(controller, "onDisplayChange", int.class, int.class,
+                            int.class, cl.loadClass("android.window.DisplayAreaInfo"),
+                            cl.loadClass("android.window.WindowContainerTransaction"));
+                    destination = PhonePipMenu.instanceVoid(algorithm, "applySnapFraction", Rect.class, float.class);
+                }
             }
-            XposedHelpers.findAndHookMethod(algorithm, "getMovementBounds", Rect.class, new XC_MethodHook() {
+            boolean inline = "onDisplayChange".equals(rotate.getName());
+            ThreadLocal<Object> rotating = new ThreadLocal<>();
+            XposedBridge.hookMethod(destination, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    Object owner = rotatingController.get();
+                    Object owner = rotating.get();
                     if (owner == null || getFieldValue(owner, "mPipBoundsAlgorithm") != param.thisObject) return;
+                    // Legacy first asks for the old travel with IME adjustment enabled.
+                    if (legacy && !Boolean.FALSE.equals(param.args[1])) return;
                     Rect candidate = (Rect) param.args[0];
                     if (candidate == null || candidate.isEmpty() || candidate.left != 0 || candidate.top != 0) return;
-                    rotatingController.remove();
-                    fitRotationBounds(owner, candidate);
+                    if (fitRotationBounds(owner, candidate)) rotating.remove();
                 }
             });
             XposedBridge.hookMethod(rotate, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    if (getConfig().globalEnabled) rotatingController.set(param.thisObject);
+                    if (getConfig().globalEnabled) rotating.set(param.thisObject);
                 }
                 @Override protected void afterHookedMethod(MethodHookParam param) {
-                    rotatingController.remove();
+                    boolean applied = inline && rotating.get() == null && getConfig().globalEnabled;
+                    rotating.remove();
+                    if (applied && param.getThrowable() == null) {
+                        // On 16 PiP2 the final bounds callback runs *before* the
+                        // destination max size is set. Rebase its scale on that max.
+                        callMethodZero(getFieldValue(param.thisObject, "mPipBoundsState"), "updateBoundsScale");
+                        callMethodZero(getFieldValue(param.thisObject, "mPipTouchHandler"), "updateMovementBounds");
+                    }
                 }
             });
-            Class<?> gestures = XposedHelpers.findClassIfExists(
-                    "com.android.wm.shell.pip2.phone.PipResizeGestureHandler", cl);
-            if (gestures != null) XposedHelpers.findAndHookMethod(gestures, "finishResize", new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    Object last = callMethodZero(param.thisObject, "getLastResizeBounds");
-                    if (last instanceof Rect && !((Rect) last).isEmpty()) appliedRotationSize = null;
-                }
-            });
-        } catch (Throwable e) {
-            XposedBridge.log(TAG + "rotation sizing unavailable: " + e);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError missing) {
+            XposedBridge.log(TAG + "Native display rotation for " + namespace);
         }
     }
 
     private static void hookSizeSpecSource(ClassLoader cl) {
-        try {
-            Class<?> cls = XposedHelpers.findClassIfExists(
-                    "com.android.wm.shell.common.pip.PhoneSizeSpecSource", cl);
-            if (cls == null) {
-                return;
-            }
-
+        Class<?> source = XposedHelpers.findClassIfExists(
+                "com.android.wm.shell.common.pip.PhoneSizeSpecSource", cl);
+        if (source == null) return;
+        for (SizeKind kind : SizeKind.values()) {
             try {
-                XposedHelpers.findAndHookMethod(cls, "getMPreferredMinimumSizePercent", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        PipConfig cfg = reloadConfig(false);
-                        if (cfg.globalEnabled) {
-                            param.setResult(cfg.minWidthPct / 100f);
-                        }
+                XposedHelpers.findAndHookMethod(source, kind.getter, float.class, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        if (!getConfig().globalEnabled || !(param.getResult() instanceof Size)) return;
+                        Size size = computeConfiguredSize(param.thisObject, (Float)param.args[0], kind);
+                        if (size != null) param.setResult(size);
                     }
                 });
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + "getMPreferredMinimumSizePercent hook skip: " + t);
+            } catch (RuntimeException | LinkageError missing) {
+                XposedBridge.log(TAG + "Native " + kind.getter);
             }
-
-            try {
-                XposedHelpers.findAndHookMethod(cls, "getMPreferredDefaultSizePercent", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        PipConfig cfg = reloadConfig(false);
-                        if (cfg.globalEnabled) {
-                            param.setResult(cfg.defaultWidthPct / 100f);
-                        }
-                    }
-                });
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + "getMPreferredDefaultSizePercent hook skip: " + t);
-            }
-
-            XposedHelpers.findAndHookMethod(cls, "getMinSize", float.class, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    PipConfig cfg = reloadConfig(false);
-                    if (!cfg.globalEnabled) {
-                        return;
-                    }
-                    float ar = safeAspectRatio(param.args[0]);
-                    Size computed = computeConfiguredSize(param.thisObject, ar, SizeKind.MIN);
-                    if (computed != null) {
-                        param.setResult(computed);
-                    }
-                }
-            });
-
-            XposedHelpers.findAndHookMethod(cls, "getDefaultSize", float.class, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    PipConfig cfg = reloadConfig(false);
-                    if (!cfg.globalEnabled) {
-                        return;
-                    }
-                    float ar = safeAspectRatio(param.args[0]);
-                    Size computed = computeConfiguredSize(param.thisObject, ar, SizeKind.DEFAULT);
-                    if (computed != null) {
-                        param.setResult(computed);
-                    }
-                }
-            });
-
-            XposedHelpers.findAndHookMethod(cls, "getMaxSize", float.class, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    PipConfig cfg = reloadConfig(false);
-                    if (!cfg.globalEnabled) {
-                        return;
-                    }
-                    float ar = safeAspectRatio(param.args[0]);
-                    Size computed = computeConfiguredSize(param.thisObject, ar, SizeKind.MAX);
-                    if (computed != null) {
-                        param.setResult(computed);
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "hookSizeSpecSource error: " + t);
         }
     }
 
-    enum SizeKind { MIN, DEFAULT, MAX }
+    enum SizeKind {
+        MIN("getMinSize"), DEFAULT("getDefaultSize"), MAX("getMaxSize");
+        final String getter;
+        SizeKind(String getter) { this.getter = getter; }
+    }
 
     static Size computeConfiguredSize(Object sizeSpecSource, float aspectRatio, SizeKind kind) {
-        try {
-            Object layoutState = getFieldValue(sizeSpecSource, "pipDisplayLayoutState");
-            if (layoutState == null) {
-                return null;
-            }
-            Object displayBoundsObj = callMethodZero(layoutState, "getDisplayBounds");
-            if (!(displayBoundsObj instanceof Rect)) {
-                return null;
-            }
-            Rect db = (Rect) displayBoundsObj;
-            int dw = db.width();
-            int dh = db.height();
-            int shortEdge = Math.min(dw, dh);
-            if (shortEdge <= 0) {
-                return null;
-            }
-            PipConfig cfg = getConfig();
-            Context ctx = resolveContext(sizeSpecSource);
-            int marginPx = dpToPx(ctx, cfg.edgeMarginDp);
-            // The old 16:9 reference is the unit of size, so saved percentages still
-            // produce the same landscape dimensions. Other shapes share its area.
-            int safeW = Math.max(1, dw - marginPx * 2);
-            int safeH = Math.max(1, dh - marginPx * 4);
-            Object insets = callMethodZero(layoutState, "getInsetBounds");
-            if (insets instanceof Rect && !((Rect) insets).isEmpty()) {
-                safeW = Math.min(safeW, ((Rect) insets).width());
-                safeH = Math.min(safeH, ((Rect) insets).height());
-            }
-            float density = ctx == null ? 1f : ctx.getResources().getDisplayMetrics().density;
-            float textUnit = ctx == null ? 12f : android.util.TypedValue.applyDimension(
-                    android.util.TypedValue.COMPLEX_UNIT_SP, 12f, ctx.getResources().getDisplayMetrics());
-            float limit = PipSizing.maximumFraction(dw, dh, aspectRatio, cfg.maxWidthPct / 100f);
-            float fraction = cfg.minWidthPct / 100f;
-            if (kind == SizeKind.MAX) fraction = limit;
-            else if (kind == SizeKind.DEFAULT) {
-                fraction = cfg.rememberPipSize
-                        ? SIZES.resolve(displayId(layoutState), cfg.hasLayoutOverride ? activePipPkg : null,
-                                cfg.minWidthPct, cfg.defaultWidthPct, limit)
-                        : cfg.defaultWidthPct / 100f;
-            }
-            int[] size = PipSizing.dimensions(dw, dh, safeW, safeH, aspectRatio, fraction,
-                    density, textUnit, cfg.allowTinyPip);
-            return new Size(size[0], size[1]);
-        } catch (Throwable t) {
-            return null;
+        if (!validAspect(aspectRatio)) return null;
+        Object layout = getFieldValue(sizeSpecSource, "pipDisplayLayoutState");
+        Rect db = PipResize.display(layout);
+        if (db == null) return null;
+        PipConfig cfg = getConfig();
+        Context ctx = resolveContext(sizeSpecSource);
+        android.util.DisplayMetrics metrics = (ctx == null ? Resources.getSystem() : ctx.getResources()).getDisplayMetrics();
+        float density = metrics.density;
+        Rect safe = PipResize.usable(layout, db, cfg, density);
+        if (safe == null || safe.isEmpty()) return null;
+        float textUnit = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 12f, metrics);
+        boolean wide = PipResize.wide(db);
+        int min = cfg.widthPct(PipLayout.MIN, wide), saved = cfg.widthPct(PipLayout.SIZE, wide);
+        float limit = PipSizing.maximumFraction(db.width(), db.height(), aspectRatio,
+                cfg.widthPct(PipLayout.MAX, wide) / 100f);
+        float fraction = min / 100f;
+        if (kind == SizeKind.MAX) fraction = limit;
+        else if (kind == SizeKind.DEFAULT) {
+            fraction = cfg.rememberPipSize
+                    ? PipResize.history(wide, aspectRatio < 1f).resolve(displayId(layout),
+                            cfg.usesOwnSize(wide) ? activePipPkg : null, min, saved, limit)
+                    : saved / 100f;
         }
+        int[] size = PipSizing.dimensions(db.width(), db.height(), safe.width(), safe.height(),
+                aspectRatio, fraction, density, textUnit, cfg.allowTinyPip);
+        return new Size(size[0], size[1]);
     }
 
     private static int displayId(Object layout) {
@@ -716,16 +683,22 @@ public final class SystemUiPipHook {
         return id instanceof Integer ? (Integer)id : android.view.Display.DEFAULT_DISPLAY;
     }
 
-    static void recordRememberedSize(Object scheduler, Rect bounds) {
+    static void recordRememberedSize(Object state, Rect bounds) {
         PipConfig cfg = getConfig();
         if (!cfg.rememberPipSize || bounds.isEmpty()) return;
-        Object layout = getFieldValue(scheduler, "mPipDisplayLayoutState");
-        if (layout == null) layout = getFieldValue(activeTouchHandlerRef.get(), "mPipDisplayLayoutState");
-        Object db = callMethodZero(layout != null ? layout : activeBoundsStateRef.get(), "getDisplayBounds");
-        if (!(db instanceof Rect) || ((Rect)db).isEmpty()) return;
-        int shortEdge = Math.min(((Rect)db).width(), ((Rect)db).height());
-        float fraction = PipSizing.fractionFor(bounds.width(), bounds.height(), shortEdge);
-        SIZES.record(displayId(layout), cfg.hasLayoutOverride ? activePipPkg : null, fraction, cfg.defaultWidthPct);
+        Object layout = getFieldValue(state, "mPipDisplayLayoutState");
+        Rect db = PipResize.display(layout);
+        if (db == null) return;
+        boolean wide = PipResize.wide(db), tall = bounds.width() < bounds.height();
+        int safeH = db.height();
+        if (wide && tall) {
+            Rect safe = PipResize.usable(layout, db, cfg, density(resolveContext(layout)));
+            if (safe == null || safe.isEmpty()) return;
+            safeH = safe.height();
+        }
+        float fraction = PipSizing.fractionFor(bounds.width(), bounds.height(), db.width(), db.height(), safeH);
+        PipResize.history(wide, tall).record(displayId(layout), cfg.usesOwnSize(wide) ? activePipPkg : null,
+                fraction, cfg.widthPct(PipLayout.SIZE, wide));
     }
 
     private static void hookDoubleTapResize(ClassLoader cl) {
@@ -738,7 +711,7 @@ public final class SystemUiPipHook {
             XposedBridge.hookAllMethods(cls, "nextSizeSpec", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    PipConfig cfg = reloadConfig(false);
+                    PipConfig cfg = getConfig();
                     if (!cfg.globalEnabled || cfg.doubleTapMode != PipConstants.DOUBLE_TAP_MIN_MAX
                             || param.args == null || param.args.length == 0 || param.args[0] == null) {
                         return;
@@ -780,34 +753,26 @@ public final class SystemUiPipHook {
         }
     }
 
-    private static void hookDoubleTapPlayPause(ClassLoader cl) {
+    private static void hookTapGesture(ClassLoader cl, String namespace) {
         try {
-            Class<?> cls = XposedHelpers.findClassIfExists(
-                    "com.android.wm.shell.pip2.phone.PipTouchHandler$DefaultPipTouchGesture", cl);
-            if (cls == null) {
-                return;
-            }
-            XposedBridge.hookAllMethods(cls, "onUp", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    PipConfig cfg = reloadConfig(false);
-                    if (!cfg.globalEnabled || cfg.doubleTapMode != PipConstants.DOUBLE_TAP_PLAY_PAUSE) {
-                        return;
-                    }
-                    if (param.args == null || param.args.length == 0 || param.args[0] == null) {
-                        return;
-                    }
+            String phone = namespace + ".phone.";
+            Class<?> cls = cl.loadClass(phone + "PipTouchHandler$DefaultPipTouchGesture");
+            Method up = cls.getDeclaredMethod("onUp", cl.loadClass(phone + "PipTouchState"));
+            if (up.getReturnType() != boolean.class) return;
+            XposedBridge.hookMethod(up, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    PipConfig cfg = getConfig();
                     Object touchState = param.args[0];
-                    if (!Boolean.TRUE.equals(callMethodZero(touchState, "isUserInteracting"))
+                    if (!cfg.globalEnabled || !Boolean.TRUE.equals(callMethodZero(touchState, "isDoubleTap"))
                             || Boolean.TRUE.equals(callMethodZero(touchState, "isDragging"))
-                            || !Boolean.TRUE.equals(callMethodZero(touchState, "isDoubleTap"))) {
+                            || !Boolean.TRUE.equals(callMethodZero(touchState, "isUserInteracting"))) return;
+                    Object th = getFieldValue(param.thisObject, "this$0");
+                    if (cfg.doubleTapMode != PipConstants.DOUBLE_TAP_PLAY_PAUSE || !PIP2.equals(namespace)) {
+                        PipResize.begin(th, false);
                         return;
                     }
-                    Object th = getFieldValue(param.thisObject, "this$0");
-                    Object bs = (th != null) ? getFieldValue(th, "mPipBoundsState") : activeBoundsStateRef.get();
-                    if (bs != null && Boolean.TRUE.equals(callMethodZero(bs, "isStashed"))) {
-                        return; // Preserve native double-tap unstash
-                    }
+                    Object bs = getFieldValue(th, "mPipBoundsState");
+                    if (Boolean.TRUE.equals(callMethodZero(bs, "isStashed"))) return;
                     Object menu = th != null ? getFieldValue(th, "mMenuController") : null;
                     MediaController mc = currentPipMedia(menu != null ? menu : activeMenuControllerRef.get());
                     if (!toggle(mc, resolveContext(th))) return;
@@ -816,10 +781,13 @@ public final class SystemUiPipHook {
                     DiagLogBuffer.record("[SysUI]", "Double-tap toggled Play/Pause");
                     param.setResult(Boolean.TRUE);
                 }
+
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    PipResize.end(param.getThrowable() == null);
+                }
             });
-            XposedBridge.log(TAG + "Hooked DefaultPipTouchGesture.onUp for Double-Tap Play/Pause");
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "hookDoubleTapPlayPause error: " + t);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError missing) {
+            XposedBridge.log(TAG + "Native tap behavior for " + namespace);
         }
     }
 
@@ -960,7 +928,7 @@ public final class SystemUiPipHook {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         rememberSurfaceHelper(param.thisObject);
-                        PipConfig cfg = reloadConfig(true);
+                        PipConfig cfg = reloadConfig(false);
                         if (cfg.globalEnabled) {
                             int px = dpToPx(resolveContext(param.thisObject), cfg.cornerRadiusDp);
                             CORNERS.set(param.thisObject, "mCornerRadius", px);
@@ -1367,7 +1335,7 @@ public final class SystemUiPipHook {
                             reply.putString("shell_runtime", PIP2.equals(shell) ? "PiP2"
                                     : LEGACY_PIP.equals(shell) ? "PiP" : "");
                             reply.putBoolean("g2_ready", probeG2Support(sysUiClassLoader));
-                            reply.putString("optics_status", PipOptics.status());
+                            reply.putString("optics_status", menuOpticsStatus(cachedConfig));
                             reply.putString(ControlSource.KEY, currentControlSource().name());
                             setResult(Activity.RESULT_OK, "OK", reply);
                         } catch (Throwable t) {
@@ -1420,6 +1388,11 @@ public final class SystemUiPipHook {
         }
     }
 
+    private static String menuOpticsStatus(PipConfig config) {
+        if (!config.globalEnabled || config.menuStyle != PipConstants.MENU_STYLE_IOS) return "等待小窗";
+        return config.menuOpticsEnabled() ? PipOptics.status() : "静态玻璃 · 视频取样已关闭";
+    }
+
     private static void applyLiveConfigUpdate(String changedKey) {
         try {
             if (changedKey != null && changedKey.startsWith(PipConstants.PREFIX_APP)) {
@@ -1429,8 +1402,9 @@ public final class SystemUiPipHook {
             }
             PipConfig previous = getConfig();
             PipConfig cfg = reloadConfig(true);
-            boolean defaultChanged = previous.defaultWidthPct != cfg.defaultWidthPct
-                    || previous.hasLayoutOverride != cfg.hasLayoutOverride;
+            // A config broadcast can arrive while Shell is replacing the touch handler.
+            if (!cfg.menuOpticsEnabled()) PipGlassMenu.dismiss();
+            PipResize.changed(previous, cfg, activePipPkg);
             bindCompletion(activeMenuControllerRef.get(), cfg.globalEnabled && cfg.closeOnCompletion);
             if (previous.globalEnabled && cfg.globalEnabled
                     && PipConstants.KEY_MENU_APPEARANCE.equals(changedKey)) {
@@ -1439,9 +1413,6 @@ public final class SystemUiPipHook {
                 if (menu instanceof ViewGroup) refreshMenuTint((ViewGroup)menu, cfg);
                 return;
             }
-            if (previous.rememberPipSize != cfg.rememberPipSize) SIZES.clear();
-            else if (defaultChanged && previous.hasLayoutOverride == cfg.hasLayoutOverride)
-                SIZES.forget(cfg.hasLayoutOverride ? activePipPkg : null);
             Object th = activeTouchHandlerRef.get();
             Object bs = (th != null) ? getFieldValue(th, "mPipBoundsState") : activeBoundsStateRef.get();
             // Legacy Shell owns both the helper and the pinned surface on its task organizer.
@@ -1472,7 +1443,6 @@ public final class SystemUiPipHook {
             if (!cfg.globalEnabled) {
                 PipClose.detach(activeMenuControllerRef.get());
                 PLAYBACK.newTask();
-                PipGlassMenu.dismiss();
                 if (mc == null) mc = activeMenuControllerRef.get();
                 Object menu = getFieldValue(mc, "mPipMenuView");
                 if (menu instanceof View && ((View)menu).getTag(TAG_ORIG_STYLE) != null) {
@@ -1485,56 +1455,11 @@ public final class SystemUiPipHook {
                 return;
             }
 
-            boolean affectsSize = defaultChanged || previous.minWidthPct != cfg.minWidthPct
-                    || previous.maxWidthPct != cfg.maxWidthPct || previous.allowTinyPip != cfg.allowTinyPip
-                    || previous.edgeMarginDp != cfg.edgeMarginDp || previous.globalEnabled != cfg.globalEnabled
-                    || previous.freeFloat != cfg.freeFloat;
-            if (cfg.globalEnabled && affectsSize && bs != null && mh != null && th != null) {
-                float ar = safeAspectRatio(callMethodZero(bs, "getAspectRatio"));
-                XposedHelpers.callMethod(bs, "updateMinMaxSize", ar);
-                callMethodZero(th, "updateMovementBounds");
-
-                Object curObj = callMethodZero(bs, "getBounds");
-                Object dbObj = callMethodZero(bs, "getDisplayBounds");
-                Object mbObj = callMethodZero(bs, "getMovementBounds");
-                if (curObj instanceof Rect && dbObj instanceof Rect) {
-                    Rect cur = (Rect) curObj;
-                    Rect db = (Rect) dbObj;
-                    Rect mb = (mbObj instanceof Rect) ? (Rect) mbObj : null;
-                    int marginPx = dpToPx(ctx, cfg.edgeMarginDp);
-                    Object min = callMethodZero(bs, "getMinSize");
-                    Object max = callMethodZero(bs, "getMaxSize");
-                    Object normal = callMethodZero(bs, "getNormalBounds");
-                    int targetW = defaultChanged && normal instanceof Rect && !((Rect) normal).isEmpty()
-                            ? ((Rect) normal).width() : cur.width();
-                    if (min instanceof Point && max instanceof Point
-                            && ((Point) min).x > 0 && ((Point) max).x > 0) {
-                        targetW = Math.max(((Point) min).x, Math.min(((Point) max).x, targetW));
-                    }
-                    int targetH = Math.max(1, Math.round(targetW / ar));
-
-                    int minLeft = marginPx;
-                    int maxLeft = Math.max(marginPx, db.width() - marginPx - targetW);
-                    int newLeft;
-                    if (cfg.freeFloat) {
-                        newLeft = Math.max(minLeft, Math.min(maxLeft, cur.left));
-                    } else if (targetW >= db.width() * 0.74f) {
-                        newLeft = (minLeft + maxLeft) / 2;
-                    } else {
-                        newLeft = (cur.centerX() <= db.centerX()) ? minLeft : maxLeft;
-                    }
-                    int minTop = (mb != null && mb.top > 0) ? mb.top : marginPx * 3;
-                    int maxTop = Math.max(minTop, db.height() - marginPx * 2 - targetH);
-                    int newTop = Math.max(minTop, Math.min(maxTop, cur.top));
-
-                    Rect newBounds = new Rect(newLeft, newTop, newLeft + targetW, newTop + targetH);
-                    if (targetW != cur.width() || targetH != cur.height()) {
-                        try {
-                            XposedHelpers.callMethod(mh, "resizeAndAnimatePipUnchecked", newBounds, 180);
-                        } catch (Throwable ignored) {
-                            // Native size limits are already refreshed for the next user resize.
-                        }
-                    }
+            if (cfg.globalEnabled && bs != null && mh != null && th != null) {
+                try {
+                    PipResize.update(th, bs, mh, previous, cfg);
+                } catch (RuntimeException | LinkageError missing) {
+                    XposedBridge.log(TAG + "Live geometry unavailable for " + activeShell);
                 }
             }
 
@@ -1618,27 +1543,15 @@ public final class SystemUiPipHook {
                             Rect stackBounds = (Rect) args[0];
                             Rect moveBounds = (Rect) args[1];
                             Rect out = (Rect) args[2];
+                            if (moveBounds.width() < 0 || moveBounds.height() < 0) return;
                             out.set(stackBounds);
-
-                            int clampedTop = Math.max(moveBounds.top, Math.min(moveBounds.bottom, stackBounds.top));
-                            int clampedLeft;
-                            if (cfg.freeFloat) {
-                                clampedLeft = Math.max(moveBounds.left, Math.min(moveBounds.right, stackBounds.left));
-                            } else {
-                                int displayEstWidth = moveBounds.right + stackBounds.width() + moveBounds.left;
-                                if (stackBounds.width() >= displayEstWidth * 0.74f) {
-                                    // Oversized PiP centers horizontally like a floating cinema card
-                                    clampedLeft = (moveBounds.left + moveBounds.right) / 2;
-                                } else {
-                                    int distLeft = Math.abs(stackBounds.left - moveBounds.left);
-                                    int distRight = Math.abs(moveBounds.right - stackBounds.left);
-                                    clampedLeft = (distLeft <= distRight) ? moveBounds.left : moveBounds.right;
-                                }
-                            }
-                            out.offsetTo(clampedLeft, clampedTop);
+                            int displayEstWidth = moveBounds.right + stackBounds.width() + moveBounds.left;
+                            boolean center = !cfg.freeFloat && stackBounds.width() >= displayEstWidth * 0.74f;
+                            PipResize.place(out, moveBounds, center, cfg.freeFloat);
                             param.setResult(null);
                         }
                     });
+            PipResize.hookSnap(cls);
         } catch (Throwable t) {
             XposedBridge.log(TAG + "hookSnapAlgorithm error: " + t);
         }
@@ -1732,21 +1645,6 @@ public final class SystemUiPipHook {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         IN_OVERLAY_FADEOUT.remove();
-                    }
-                });
-                XposedBridge.hookMethod(PhonePipMenu.resizeFinish(schedCls), new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        PipConfig cfg = getConfig();
-                        if (!cfg.globalEnabled || param.getThrowable() != null
-                                || !(param.args[0] instanceof Rect)) {
-                            return;
-                        }
-                        final Rect newBounds = new Rect((Rect) param.args[0]);
-                        if (newBounds.isEmpty()) {
-                            return;
-                        }
-                        recordRememberedSize(param.thisObject, newBounds);
                     }
                 });
             }
@@ -1895,6 +1793,12 @@ public final class SystemUiPipHook {
         }
     }
 
+    static Object returnTouch(String pkg) {
+        if (!visualScreenReady || !PipConstants.isBiliFamilyPackage(pkg) || !pkg.equals(activePipPkg)) return null;
+        PipConfig cfg = getConfig();
+        return cfg.globalEnabled && cfg.fallbackNativePip ? activeTouchHandlerRef.get() : null;
+    }
+
     private static void returnToPlayer(Context context, Intent signal, Object touch) {
         if (!PIP2.equals(activeShell) || touch != activeTouchHandlerRef.get()
                 || !visualScreenReady || !getConfig().globalEnabled) return;
@@ -1913,7 +1817,7 @@ public final class SystemUiPipHook {
             if (!PipReturn.matches(signal, pip, host) || !PipClose.shouldExpand(controller, host)) return;
             MediaController media = currentPipMedia(controller);
             if (media != null && PipWindow.canOwn(context, controller, activePipPkg, media))
-                callMethodZero(controller, "onPipExpand");
+                PipTaskReturn.expand(controller, pip);
         } catch (RuntimeException | LinkageError unavailable) {
             XposedBridge.log(TAG + "Native launcher handling retained");
         }
@@ -2540,6 +2444,7 @@ public final class SystemUiPipHook {
             MediaController cachedMc = currentPipMedia(ctrl != null ? ctrl : activeMenuControllerRef.get());
             boolean menuActive = isMenuActiveOrShowing(menuView);
             String owner = activePipPkg;
+            boolean material = cfg.menuGlassEnabled();
             boolean liveGlass = cfg.menuOpticsEnabled();
             boolean canExpand = snap.expansion != null && getFieldValue(ctrl, "mPipMenuView") == menuView;
             boolean appProvidesFrame = PIP2.equals(activeShell) && PipConstants.BILI_PACKAGE.equals(owner);
@@ -2550,7 +2455,7 @@ public final class SystemUiPipHook {
             styleSig = 31 * styleSig + cfg.glassProfile.hashCode();
             styleSig = 31 * styleSig + (customTransport ? 1 : 0);
             if (cfg.layout.customControls) styleSig = 31 * styleSig + cfg.layout.hashCode();
-            styleSig = 31 * styleSig + (liveGlass ? 1 : 0);
+            styleSig = 31 * styleSig + (liveGlass ? 2 : material ? 1 : 0);
             float density = Math.max(1f, ctx.getResources().getDisplayMetrics().density);
 
             Object prevSig = menuView.getTag(TAG_LAST_MENU_STYLE_SIG);
@@ -2567,7 +2472,7 @@ public final class SystemUiPipHook {
                 if (snap.stockExpandContainer != null && snap.stockExpandContainer.getVisibility() != View.GONE) {
                     snap.stockExpandContainer.setVisibility(View.GONE);
                 }
-                PipGlassMenu.follow(menuView, cachedMc, menuActive);
+                if (liveGlass) PipGlassMenu.follow(menuView, cachedMc, menuActive);
                 refreshMenuTint(menuView, cfg);
                 IosPipLayoutMetrics cm = (IosPipLayoutMetrics) cachedMetricsObj;
                 updateIosProgressBarInContainer(menuContainer, cachedMc, cm.showProgressTrack);
@@ -2617,7 +2522,7 @@ public final class SystemUiPipHook {
                 dismissBtn.setPadding(pad, pad, pad, pad);
                 applyGlassBackground(
                         dismissBtn, IosLiquidGlassDrawable.SHAPE_CIRCLE, cfg.iosRenderMode,
-                        density, cfg.glassProfile, liveGlass);
+                        density, cfg.glassProfile, material);
                 if (dismissBtn instanceof ImageView) {
                     ImageView iv = (ImageView) dismissBtn;
                     iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -2657,7 +2562,7 @@ public final class SystemUiPipHook {
                 expandBtn.setPadding(pad, pad, pad, pad);
                 applyGlassBackground(
                         expandBtn, IosLiquidGlassDrawable.SHAPE_CIRCLE, cfg.iosRenderMode,
-                        density, cfg.glassProfile, liveGlass);
+                        density, cfg.glassProfile, material);
                 expandBtn.setImageTintList(ColorStateList.valueOf(Color.WHITE));
                 Icon exitIcon = loadModuleIosIcon(ctx, "ic_ios_pip_exit");
                 if (exitIcon != null) {
@@ -2726,7 +2631,7 @@ public final class SystemUiPipHook {
                     btn.setPadding(bPad, bPad, bPad, bPad);
                     applyGlassBackground(
                             btn, IosLiquidGlassDrawable.SHAPE_CIRCLE, cfg.iosRenderMode,
-                            density, cfg.glassProfile, liveGlass);
+                            density, cfg.glassProfile, material);
                     if (btn instanceof ImageView) {
                         ImageView iv = (ImageView) btn;
                         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -2766,7 +2671,7 @@ public final class SystemUiPipHook {
                     }
                     track.setLayoutParams(shellParams);
                     applyGlassBackground(track, IosLiquidGlassDrawable.SHAPE_PILL, cfg.iosRenderMode,
-                            density, cfg.glassProfile, liveGlass);
+                            density, cfg.glassProfile, material);
                     int inset = Math.round(shellParams.height / 3f);
                     track.setPadding(inset, inset, inset, inset);
                     android.graphics.drawable.GradientDrawable rail = new android.graphics.drawable.GradientDrawable();
@@ -2844,10 +2749,12 @@ public final class SystemUiPipHook {
     }
 
     private static void applyGlassBackground(View target, int shapeType, int renderMode,
-            float density, PipGlassProfile profile, boolean opticsEnabled) {
+            float density, PipGlassProfile profile, boolean materialEnabled) {
         if (target == null) return;
         Object currentMode = target.getTag(TAG_GLASS_RENDER_MODE);
-        if (!opticsEnabled) {
+        if (currentMode instanceof Integer && (int) currentMode != (materialEnabled ? renderMode : -1))
+            clearPressMotion(target);
+        if (!materialEnabled) {
             target.setElevation(0f);
             target.setTranslationZ(0f);
             android.graphics.drawable.GradientDrawable face;
@@ -2875,7 +2782,8 @@ public final class SystemUiPipHook {
             target.setTag(TAG_GLASS_RENDER_MODE, renderMode);
             target.setBackground(material);
         }
-        if (shapeType == IosLiquidGlassDrawable.SHAPE_CIRCLE) target.setElevation(1.25f * density);
+        if (shapeType == IosLiquidGlassDrawable.SHAPE_CIRCLE)
+            target.setElevation(renderMode == PipConstants.IOS_RENDER_VISUAL ? 1.25f * density : 0f);
         material.setLightAppearance(lightAppearance(target.getContext()));
         material.setGlassProfile(profile);
     }
@@ -2981,7 +2889,8 @@ public final class SystemUiPipHook {
                 MotionEvent event, Object legacyToken) {
             this.legacyToken = legacyToken;
             this.menu = menu; this.rail = rail; this.mc = mc;
-            motion = pressMotion(rail);
+            config = getConfig();
+            motion = config.iosRenderMode == PipConstants.IOS_RENDER_VISUAL ? pressMotion(rail) : null;
             this.generation = generation; this.duration = duration;
             fill = findChildWithKeyTag((ViewGroup)rail, TAG_IOS_PROGRESS_FILL);
             down = MotionEvent.obtain(event);
@@ -2990,12 +2899,11 @@ public final class SystemUiPipHook {
                     (rail.getWidth()-rail.getPaddingLeft()-rail.getPaddingRight()) / rail.getWidth());
             density = rail.getResources().getDisplayMetrics().density;
             slop = android.view.ViewConfiguration.get(rail.getContext()).getScaledTouchSlop();
-            config = getConfig();
         }
 
         void begin() {
             callMethodZero(menu, "cancelDelayedHide");
-            motion.railTarget(.92f, false);
+            if (motion != null) motion.railTarget(.92f, false);
             rail.postDelayed(this, Math.max(0, down.getDownTime() +
                     android.view.ViewConfiguration.getLongPressTimeout() - SystemClock.uptimeMillis()));
         }
@@ -3022,7 +2930,7 @@ public final class SystemUiPipHook {
             anchorX = latestX;
             anchor = target = Math.min(duration, estimateBoundPosition(mc.getPlaybackState(), SystemClock.elapsedRealtime()));
             rail.setPressed(true);
-            motion.railTarget(1.17f, false);
+            if (motion != null) motion.railTarget(1.17f, false);
             rail.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
         }
 
@@ -3082,7 +2990,7 @@ public final class SystemUiPipHook {
             rail.removeCallbacks(this);
             down.recycle();
             rail.setPressed(false);
-            motion.railTarget(1f, tap);
+            if (motion != null) motion.railTarget(1f, tap);
             if (getConfig().globalEnabled && rail.isAttachedToWindow()
                     && Boolean.TRUE.equals(menu.getTag(TAG_MENU_INTENDED_ACTIVE))
                     && !Boolean.FALSE.equals(getFieldValue(menu,"mAllowMenuTimeout"))) {
@@ -3491,21 +3399,16 @@ public final class SystemUiPipHook {
         return new RemoteAction(icon, title, title, pi);
     }
 
-    private static float safeAspectRatio(Object arg) {
-        if (arg instanceof Float) {
-            float f = (Float) arg;
-            if (Float.isFinite(f) && f > 0.1f) {
-                return f;
-            }
-        }
-        return 16f / 9f;
+    static boolean validAspect(float ratio) {
+        return Float.isFinite(ratio) && ratio > 0.1f;
+    }
+
+    private static float density(Context ctx) {
+        return (ctx == null ? Resources.getSystem() : ctx.getResources()).getDisplayMetrics().density;
     }
 
     private static int dpToPx(Context ctx, int dp) {
-        float density = (ctx != null)
-                ? ctx.getResources().getDisplayMetrics().density
-                : Resources.getSystem().getDisplayMetrics().density;
-        return Math.round(dp * density);
+        return Math.round(dp * density(ctx));
     }
 
     static Context resolveContext(Object obj) {

@@ -22,6 +22,9 @@ final class ChronosSubtitleLayout {
     private static final Pattern VECTOR = Pattern.compile(
             "\\b(?:function\\s+ri\\s*\\(|ri\\s*=\\s*(?:function\\b|(?:\\([^)]*\\)|[\\w$]+)\\s*=>))");
 
+    // null until an actual script pair has been checked in this process.
+    static volatile Boolean lastPairMatched;
+
     private ChronosSubtitleLayout() {}
 
     static void install(ClassLoader loader) {
@@ -57,16 +60,20 @@ final class ChronosSubtitleLayout {
         if (!Files.isRegularFile(mainPath) || !Files.isRegularFile(workerPath)
                 || !mainPath.toRealPath().startsWith(root.toPath())
                 || !workerPath.toRealPath().startsWith(root.toPath())) return;
+        lastPairMatched = null;
         String main = Files.readString(mainPath, StandardCharsets.UTF_8);
         String worker = Files.readString(workerPath, StandardCharsets.UTF_8);
         String[] pair = prepare(main, worker);
         if (pair == null) {
+            lastPairMatched = false;
             Log.w("ColorPiPCC", "Unknown or mismatched Chronos scripts, keeping original pair");
             return;
         }
-        if (main.equals(pair[0]) && worker.equals(pair[1])) return;
-        ChronosScriptPair.install(mainPath, workerPath, main, worker, pair);
-        Log.i("ColorPiPCC", "Bilibili native subtitle layout enabled");
+        if (!main.equals(pair[0]) || !worker.equals(pair[1])) {
+            ChronosScriptPair.install(mainPath, workerPath, main, worker, pair);
+            Log.i("ColorPiPCC", "Bilibili native subtitle layout enabled");
+        }
+        lastPairMatched = true;
     }
 
     static String[] prepare(String main, String worker) {

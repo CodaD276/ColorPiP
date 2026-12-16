@@ -129,7 +129,9 @@ public final class AppPipHook {
                         ConfigSignals.register(app, new BroadcastReceiver() {
                             @Override public void onReceive(Context context, Intent intent) {
                                 if (ProcessProbe.respond(this, intent, lifecycleReady,
-                                        config != PipConfig.UNAVAILABLE, null, null)) return;
+                                        config != PipConfig.UNAVAILABLE, null, null,
+                                        PipConstants.isBiliFamilyPackage(targetPkg)
+                                                ? NativePipBridgeHook::videoEvidence : null)) return;
                                 if (!ConfigSignals.trusted(this)) return;
                                 String key = intent.getStringExtra(PipConstants.EXTRA_CHANGED_KEY);
                                 if (key != null && key.startsWith(PipConstants.PREFIX_APP)
@@ -166,7 +168,7 @@ public final class AppPipHook {
         config = HookPreferences.read(targetPkg);
     }
 
-    private static void leavePip(Activity act) {
+    static void leavePip(Activity act) {
         if (!inPip || act != pipActivityRef.get()) return;
         inPip = false;
         pipActivityRef = new WeakReference<>(null);

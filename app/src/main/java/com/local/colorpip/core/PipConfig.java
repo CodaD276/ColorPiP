@@ -16,6 +16,29 @@ public final class PipConfig {
     public final int minWidthPct;
     public final int maxWidthPct;
     public final int edgeMarginDp;
+    public final int edgeValue;
+    public final boolean relativeEdge;
+    private final int[] landscape;
+    private final boolean ownLandscape;
+
+    public boolean usesOwnSize(boolean horizontal) {
+        return hasLayoutOverride || (horizontal && ownLandscape);
+    }
+
+    public boolean hasLandscapeSize() { return landscape != null; }
+
+    public int widthPct(int index, boolean horizontal) {
+        return horizontal && landscape != null ? landscape[index] : layout.get(index);
+    }
+
+    public int edgePx(int displayW, int displayH, float density) {
+        return PipSizing.edgePx(displayW, displayH, density, relativeEdge, edgeValue);
+    }
+
+    public boolean sameEdge(PipConfig other) {
+        return relativeEdge == other.relativeEdge && edgeValue == other.edgeValue;
+    }
+
     public final boolean freeFloat;
     public final boolean disableDragDismiss;
     public final int springPreset;
@@ -48,7 +71,7 @@ public final class PipConfig {
     public final boolean danmakuAvoidSubtitle;
     public final boolean fallbackNativePip;
 
-    public PipConfig(
+    private PipConfig(
             boolean globalEnabled,
             int cornerRadiusDp,
             int defaultWidthPct,
@@ -76,7 +99,10 @@ public final class PipConfig {
             int subtitleScalePct,
             int danmakuArea,
             boolean danmakuAvoidSubtitle,
-            boolean fallbackNativePip, PipLayout layout) {
+            boolean fallbackNativePip, PipLayout layout, int[] landscape, boolean ownLandscape, int tenths, int bps) {
+        this.landscape = landscape;
+        relativeEdge = bps >= 0;
+        edgeValue = relativeEdge ? bps : tenths;
         this.layout = layout;
         this.globalEnabled = globalEnabled;
         this.cornerRadiusDp = cornerRadiusDp;
@@ -106,7 +132,8 @@ public final class PipConfig {
         this.closeOnCompletion = closeOnCompletion;
         this.hasLayoutOverride = hasLayoutOverride;
         this.hasPlaybackOverride = hasPlaybackOverride;
-        this.hasAppOverride = hasLayoutOverride || hasPlaybackOverride;
+        this.ownLandscape = ownLandscape;
+        this.hasAppOverride = hasLayoutOverride || hasPlaybackOverride || ownLandscape;
         this.audioFocusGuard = audioFocusGuard;
         this.danmakuKeep = danmakuKeep;
         this.danmakuScalePct = danmakuScalePct;
@@ -116,8 +143,15 @@ public final class PipConfig {
         this.fallbackNativePip = fallbackNativePip;
     }
 
+    // A static material doesn't need to own a frame or a decoder surface.
+    public boolean menuGlassEnabled() {
+        return menuStyle == PipConstants.MENU_STYLE_IOS
+                && (iosRenderMode == PipConstants.IOS_RENDER_PERFORMANCE || videoRefraction);
+    }
+
     public boolean menuOpticsEnabled() {
-        return globalEnabled && menuStyle == PipConstants.MENU_STYLE_IOS && videoRefraction;
+        return globalEnabled && menuGlassEnabled() && iosRenderMode == PipConstants.IOS_RENDER_VISUAL
+                && glassProfile.samplesVideo();
     }
 
     public static PipConfig defaults() {
@@ -159,26 +193,20 @@ public final class PipConfig {
                 PipConstants.DEFAULT_DANMAKU_AVOID_SUB,
                 PipConstants.DEFAULT_FALLBACK_PIP,
                 PipLayout.read(null, null, PipConstants.DEFAULT_MIN_WIDTH_PCT, PipConstants.DEFAULT_WIDTH_PCT,
-                        PipConstants.DEFAULT_MAX_WIDTH_PCT, PipConstants.DEFAULT_CORNER_RADIUS_DP));
+                        PipConstants.DEFAULT_MAX_WIDTH_PCT, PipConstants.DEFAULT_CORNER_RADIUS_DP),
+                null, false, PipConstants.DEFAULT_EDGE_MARGIN_DP * 10, -1);
     }
 
     public static PipConfig resolve(SharedPreferences prefs, String pkg) {
         return prefs == null ? defaults() : resolve(new Values(prefs.getAll(), null), pkg);
     }
 
-    @FunctionalInterface
-    private interface Flags { boolean read(String key, boolean fallback); }
-
-    private static boolean groupEnabled(Flags flags, String pkg, String group) {
-        // Old profiles had a single switch. A missing group flag preserves their behavior.
-        return flags.read(PipConstants.appKey(pkg, group), true)
-                && flags.read(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false);
-    }
-
     /** Same policy as resolve(), without a map copy or layout work in system_server. */
     public static boolean fallbackEnabled(SharedPreferences prefs, String pkg) {
         boolean fallback = PipConstants.defaultFallbackPip(pkg);
-        if (prefs == null || !groupEnabled(prefs::getBoolean, pkg, PLAYBACK)) return fallback;
+        // Old profiles had one switch, so a missing group flag means enabled.
+        if (prefs == null || !prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false)
+                || !prefs.getBoolean(PipConstants.appKey(pkg, PLAYBACK), true)) return fallback;
         return prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_FALLBACK_PIP), fallback);
     }
 
@@ -223,6 +251,8 @@ public final class PipConfig {
         int minW = prefs.number(PipConstants.KEY_MIN_WIDTH_PCT, PipConstants.DEFAULT_MIN_WIDTH_PCT, PipSizing.MIN_PERCENT, 100);
         int maxW = prefs.number(PipConstants.KEY_MAX_WIDTH_PCT, PipConstants.DEFAULT_MAX_WIDTH_PCT, PipSizing.MIN_PERCENT, 100);
         int edgeDp = prefs.number(PipConstants.KEY_EDGE_MARGIN_DP, PipConstants.DEFAULT_EDGE_MARGIN_DP, 0, 24);
+        int tenths = prefs.number(PipConstants.KEY_EDGE_TENTHS, edgeDp * 10, 0, 240);
+        int bps = prefs.number(PipConstants.KEY_EDGE_BPS, -1, 0, 2500);
         boolean freeFloat = prefs.getBoolean(
                 PipConstants.KEY_FREE_FLOAT, PipConstants.DEFAULT_FREE_FLOAT);
         boolean disableDragDismiss = prefs.getBoolean(
@@ -250,6 +280,7 @@ public final class PipConfig {
                 PipConstants.KEY_REMEMBER_PIP_SIZE, PipConstants.DEFAULT_REMEMBER_PIP_SIZE);
 
         boolean layout = false, playback = false;
+        int[] ownLandscape = null;
         boolean audioGuard = PipConstants.DEFAULT_AUDIO_FOCUS_GUARD;
         boolean danmakuKeep = PipConstants.DEFAULT_DANMAKU_KEEP;
         int danmakuScale = PipConstants.DEFAULT_DANMAKU_SCALE_PCT;
@@ -259,10 +290,11 @@ public final class PipConfig {
         boolean fallbackPip = PipConstants.defaultFallbackPip(pkg);
 
         if (pkg != null && !pkg.isEmpty()) {
-            layout = groupEnabled(prefs::getBoolean, pkg, LAYOUT);
-            playback = groupEnabled(prefs::getBoolean, pkg, PLAYBACK);
-            if (prefs.unchecked != null && !layout && !playback
-                    && prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false))
+            boolean enabled = prefs.getBoolean(PipConstants.appKey(pkg, PipConstants.SUFFIX_OVERRIDE), false);
+            layout = prefs.getBoolean(PipConstants.appKey(pkg, LAYOUT), true) && enabled;
+            playback = prefs.getBoolean(PipConstants.appKey(pkg, PLAYBACK), true) && enabled;
+            if (enabled || prefs.unchecked != null) ownLandscape = PipLayout.readLandscape(prefs, pkg);
+            if (prefs.unchecked != null && enabled && !layout && !playback && ownLandscape == null)
                 throw new IllegalArgumentException("empty enabled profile");
             if (layout || prefs.unchecked != null) {
                 cornerDp = prefs.number(PipConstants.appKey(pkg, PipConstants.SUFFIX_CORNER_DP), cornerDp, 0, 36);
@@ -299,7 +331,9 @@ public final class PipConfig {
                 doubleTapMode, menuTimeoutMs, rememberPipSize, allowTiny, closeOnCompletion,
                 layout, playback, audioGuard, danmakuKeep, danmakuScale, subtitleScale,
                 danmakuArea, danmakuAvoidSub, fallbackPip,
-                PipLayout.read(prefs, layout || prefs.unchecked != null ? pkg : null, minW, defaultW, maxW, cornerDp));
+                PipLayout.read(prefs, layout || prefs.unchecked != null ? pkg : null, minW, defaultW, maxW, cornerDp),
+                ownLandscape != null || layout ? ownLandscape : PipLayout.readLandscape(prefs, null),
+                ownLandscape != null, tenths, bps);
     }
 
     private static int clamp(int val, int min, int max) {

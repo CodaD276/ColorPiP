@@ -84,13 +84,17 @@ final class PipBackup {
         }
         // Early unversioned exports could contain just the old appearance / optics settings.
         if (!fields.contains("schema") && fields.size() != 1) throw new IllegalArgumentException("schema");
-        if (!values.containsKey(KEY_GLOBAL_ENABLED) && !values.containsKey(KEY_APPEARANCE)
+        boolean edge = values.containsKey(KEY_EDGE_MARGIN_DP) || values.containsKey(KEY_EDGE_TENTHS)
+                || values.containsKey(KEY_EDGE_BPS);
+        boolean edgeOnly = edge && values.keySet().stream().allMatch(key -> KEY_EDGE_MARGIN_DP.equals(key)
+                || KEY_EDGE_TENTHS.equals(key) || KEY_EDGE_BPS.equals(key));
+        if (!edgeOnly && !values.containsKey(KEY_GLOBAL_ENABLED) && !values.containsKey(KEY_APPEARANCE)
                 && !values.containsKey(KEY_HDR_REFRACTION) && !values.containsKey(KEY_DOLBY_REFRACTION))
             throw new IllegalArgumentException("missing global settings");
 
         if (values.size() == 1 && values.containsKey(KEY_GLOBAL_ENABLED))
             throw new IllegalArgumentException("incomplete backup");
-        if (fields.contains("versionCode") && !values.containsKey(KEY_APPEARANCE)
+        if (!edgeOnly && fields.contains("versionCode") && !values.containsKey(KEY_APPEARANCE)
                 && !values.containsKey(KEY_DEFAULT_WIDTH_PCT))
             throw new IllegalArgumentException("missing profile");
 
@@ -102,7 +106,11 @@ final class PipBackup {
         if (complete) migrate(values);
         else {
             migrateOptics(values);
-            previous.forEach(values::putIfAbsent);
+            // An explicit legacy dp change supersedes the previous relative/precise unit.
+            previous.forEach((key, value) -> {
+                if (!edge || (!KEY_EDGE_TENTHS.equals(key) && !KEY_EDGE_BPS.equals(key)))
+                    values.putIfAbsent(key, value);
+            });
         }
         validate(values);
         return new PrefsStore.ImportPreview(previous, values, supplied, complete, currentLoop, loop);
