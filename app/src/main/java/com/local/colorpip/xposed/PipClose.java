@@ -179,12 +179,8 @@ final class PipClose {
                 && Integer.valueOf(1).equals(callMethodZero(host, "getWindowingMode"));
     }
 
-    static boolean shouldExpand(Object controller, Object restarting) {
-        if (active != null || controller == null) return false;
-        Object state = getFieldValue(controller, "mPipTransitionState");
-        if (!Boolean.TRUE.equals(callMethodZero(state, "isInPip"))) return false;
-        Object pip = callMethodZero(state, "getPipTaskInfo");
-        return isPlayerHost(pip, restarting);
+    static boolean shouldExpand(Object pinnedTask, Object restarting) {
+        return active == null && isPlayerHost(pinnedTask, restarting);
     }
 
     // For split-out activities the normal remove WCT force-hides the pinned task.

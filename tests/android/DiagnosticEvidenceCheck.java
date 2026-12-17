@@ -99,6 +99,7 @@ public class DiagnosticEvidenceCheck {
             DiagnosticsActivity h = host.get();
             DiagReport r = sample();
             r.selfHook = false;
+            r.processes.put(PipConstants.BILI_PACKAGE, CURRENT);
             r.processes.put(DiagnosticEvidence.LAUNCHER, new Reply(State.REPLIED, VERSION, CODE, false));
             DiagnosticEvidence evidence = new DiagnosticEvidence(h, r);
             assertFalse(evidence.readinessUnknown);
@@ -207,6 +208,7 @@ public class DiagnosticEvidenceCheck {
             r.processes.put(extra, new Reply(State.TIMEOUT, "", 0, false));
             r.processes.put(PipConstants.BILI_PACKAGE, CURRENT);
             h.renderDiagnostics(r);
+            assertEquals(h.getString(R.string.diag_player_pending), title.getText().toString());
             assertNotNull(named(route, h.getString(R.string.diag_player_count, 1, 2)));
             assertTrue(note.getText().toString().contains(VERSION));
             assertTrue(note.getText().toString().contains(extra));
@@ -327,6 +329,46 @@ public class DiagnosticEvidenceCheck {
             assertNull(field(h, "activeScan"));
             assertNotSame(timedOut, field(h, "currentReport"));
             assertEquals(State.TIMEOUT, timedOut.processes.get(DiagnosticEvidence.FRAMEWORK).state);
+        }
+    }
+    @Test public void missingPlayerReplyIsPendingUntilTheCurrentScanConfirmsIt() throws Exception {
+        try (var host = Robolectric.buildActivity(DiagnosticsActivity.class).setup()) {
+            DiagnosticsActivity h = host.get();
+            DiagReport r = sample();
+            TextView title = field(h, "summaryTitleView");
+            String pkg = PipConstants.BILI_PACKAGE;
+            for (State state : new State[]{State.NO_REPLY, State.TIMEOUT, State.UNAVAILABLE}) {
+                r.processes.put(pkg, new Reply(state, "", 0, false));
+                h.renderDiagnostics(r);
+                assertEquals(h.getString(R.string.diag_player_pending), title.getText().toString());
+                TextView reason = field(h, "versionReason");
+                assertTrue(reason.getText().toString().contains(h.getString(R.string.diag_player_retry)));
+                assertFalse(new DiagnosticEvidence(h, r).playersChanged);
+            }
+            r.processes.put(DiagnosticEvidence.LAUNCHER, OLD);
+            h.renderDiagnostics(r);
+            assertEquals(h.getString(R.string.diag_version_warning), title.getText().toString());
+            r.processes.put(DiagnosticEvidence.LAUNCHER, CURRENT);
+            r.processes.put(pkg, CURRENT);
+            h.renderDiagnostics(r);
+            assertEquals(h.getString(R.string.all_clear), title.getText().toString());
+            TextView reason = field(h, "versionReason");
+            assertFalse(reason.getText().toString().contains(h.getString(R.string.diag_player_retry)));
+        }
+    }
+
+    @Test public void uninstalledPlayerDoesNotCountAsBrokenOrAwaitingReply() throws Exception {
+        try (var host = Robolectric.buildActivity(DiagnosticsActivity.class).setup()) {
+            DiagnosticsActivity h = host.get();
+            DiagReport r = sample();
+            r.appItems.clear();
+            r.appItems.add(player("org.example.old", false, true));
+            h.renderDiagnostics(r);
+            TextView title = field(h, "summaryTitleView");
+            assertEquals(h.getString(R.string.all_clear), title.getText().toString());
+            r.appLookupError = R.string.diag_targets_timeout;
+            h.renderDiagnostics(r);
+            assertNotEquals(h.getString(R.string.all_clear), title.getText().toString());
         }
     }
 }

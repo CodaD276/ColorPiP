@@ -1373,14 +1373,10 @@ public final class SystemUiPipHook {
         } catch (RuntimeException | LinkageError unavailable) {
             XposedBridge.log(TAG + "Display events unavailable: " + unavailable);
         }
-        if (!pip2MenuAttached) return;
         try {
             PipReturn.register(appCtx, new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent signal) {
-                    Object touch = activeTouchHandlerRef.get();
-                    Object executor = getFieldValue(touch, "mMainExecutor");
-                    if (executor instanceof Executor)
-                        ((Executor) executor).execute(() -> returnToPlayer(context, signal, touch));
+                    PipTaskReturn.launch(context, signal, activeTouchHandlerRef.get());
                 }
             });
         } catch (RuntimeException | LinkageError unavailable) {
@@ -1799,28 +1795,32 @@ public final class SystemUiPipHook {
         return cfg.globalEnabled && cfg.fallbackNativePip ? activeTouchHandlerRef.get() : null;
     }
 
-    private static void returnToPlayer(Context context, Intent signal, Object touch) {
-        if (!PIP2.equals(activeShell) || touch != activeTouchHandlerRef.get()
-                || !visualScreenReady || !getConfig().globalEnabled) return;
+    // Both namespaces may be present. Resolve only the branch that owns the attached menu.
+    static PipTaskReturn.Window returnWindow(Object touch) {
         Object controller = activeMenuControllerRef.get();
-        Object state = getFieldValue(controller, "mPipTransitionState");
-        Object pip = callMethodZero(state, "getPipTaskInfo");
-        if (pip == null || state != getFieldValue(touch, "mPipTransitionState")) return;
-        if (PipConstants.isBiliFamilyPackage(activePipPkg) && !getConfig().fallbackNativePip) return;
-        Object scheduler = getFieldValue(touch, "mPipScheduler");
-        Object transition = getFieldValue(scheduler, "mPipTransitionController");
+        String pkg = activePipPkg;
+        if (touch == null || touch != activeTouchHandlerRef.get() || controller == null
+                || !visualScreenReady || pkg == null || !getConfig().globalEnabled) return null;
+        boolean bili = PipConstants.isBiliFamilyPackage(pkg);
+        if (bili && !getConfig().fallbackNativePip) return null;
+
+        Object source, pip;
+        if (PIP2.equals(activeShell)) {
+            Object state = getFieldValue(controller, "mPipTransitionState");
+            if (controller != getFieldValue(touch, "mMenuController")
+                    || state != getFieldValue(touch, "mPipTransitionState")
+                    || !Boolean.TRUE.equals(callMethodZero(state, "isInPip"))) return null;
+            pip = callMethodZero(state, "getPipTaskInfo");
+            source = getFieldValue(touch, "mPipScheduler");
+        } else if (bili && LEGACY_PIP.equals(activeShell)) {
+            pip = legacyTask(touch, controller);
+            source = getFieldValue(touch, "mPipTaskOrganizer");
+        } else return null;
+        if (!pkg.equals(PipClose.owner(pip))) return null;
+        Object transition = getFieldValue(source, "mPipTransitionController");
         Object organizer = getFieldValue(transition, "mShellTaskOrganizer");
-        int hostId = signal.getIntExtra("host", -1);
-        if (hostId < 0 || organizer == null) return;
-        try {
-            Object host = XposedHelpers.callMethod(organizer, "getRunningTaskInfo", hostId);
-            if (!PipReturn.matches(signal, pip, host) || !PipClose.shouldExpand(controller, host)) return;
-            MediaController media = currentPipMedia(controller);
-            if (media != null && PipWindow.canOwn(context, controller, activePipPkg, media))
-                PipTaskReturn.expand(controller, pip);
-        } catch (RuntimeException | LinkageError unavailable) {
-            XposedBridge.log(TAG + "Native launcher handling retained");
-        }
+        return organizer == null ? null : new PipTaskReturn.Window(touch, controller, pip,
+                organizer, getFieldValue(transition, "mTransitions"), extractMediaController(controller));
     }
 
     private static void hookMenuController(Class<?> cls, String namespace) {

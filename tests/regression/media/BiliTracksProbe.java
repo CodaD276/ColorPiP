@@ -155,7 +155,9 @@ public class BiliTracksProbe {
         set(APP,"activeIjkRef",new WeakReference<>(new Decoder("do-not-report")));
         message(config("\"subtitle_config\":{\"language\":\"do-not-report\",\"bottom_margin\":120}"));
         message(config("\"screen_occupancy\":0.85"));
-        ChronosSubtitleLayout.lastPairMatched=false;
+        var scripts = new ChronosSubtitleLayout.Scripts();
+        scripts.matched = false;
+        ChronosSubtitleLayout.bind(engine, 11L, scripts);
         try {
             data.putInt("video_evidence_v1",NativePipBridgeHook.videoEvidence());
             String result=((ProcessProbe.Reply)decode.invoke(null,data)).videoSummary();
@@ -164,6 +166,6 @@ public class BiliTracksProbe {
             assertTrue(result.contains("subtitleConfigSeen=true"));
             assertTrue(result.contains("subtitleScriptPair=skipped"));
             assertFalse(result.contains("do-not-report"));
-        } finally { ChronosSubtitleLayout.lastPairMatched=null; }
+        } finally { ChronosSubtitleLayout.bind(engine,11L,null); }
     }
 }

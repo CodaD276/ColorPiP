@@ -19,12 +19,14 @@ final class BiliLiveLayout implements ViewTreeObserver.OnPreDrawListener, View.O
     private static final String FEED = "com.bilibili.bililive.room.ui.roomv3.vertical.adapter.LiveFeedItemFrameLayout";
     private final ViewGroup content;
     private final int slotId;
-    private ViewGroup slot, page, incoming;
+    private ViewGroup slot, page;
+    private final boolean allowUnnamed;
+    private final ArrayList<View> incoming = new ArrayList<>();
     private View video;
     private final int[] location = new int[2];
     private final Rect frame = new Rect();
     private final ArrayList<View> hidden = new ArrayList<>();
-    private final Rational aspect;
+    private Rational aspect;
     private int width, height;
 
     static BiliLiveLayout create(ViewGroup content, View video, int slotId, Rational aspect) {
@@ -50,6 +52,7 @@ final class BiliLiveLayout implements ViewTreeObserver.OnPreDrawListener, View.O
         this.content = content;
         this.slot = slot;
         this.page = (ViewGroup)slot.getParent();
+        this.allowUnnamed = slot.getId() <= 0 && FEED.equals(page.getClass().getName());
         this.video = video;
         this.aspect = aspect;
     }
@@ -68,7 +71,7 @@ final class BiliLiveLayout implements ViewTreeObserver.OnPreDrawListener, View.O
 
     @Override public void onViewDetachedFromWindow(View view) {
         // A stream can recycle thousands of transient views before leaving PiP.
-        if (view == incoming) incoming = null;
+        incoming.remove(view);
         if (hidden.remove(view)) restore(view);
     }
 
@@ -83,8 +86,8 @@ final class BiliLiveLayout implements ViewTreeObserver.OnPreDrawListener, View.O
                 if (!hidden.contains(other)) {
                     // A new slot can overlap the old one for a frame. Never adopt
                     // the preloaded neighbours present at the initial isolation.
-                    if (width > 0 && group == page && slotId > 0 && other.getId() == slotId
-                            && other instanceof ViewGroup) incoming = (ViewGroup)other;
+                    if (width > 0 && group == page && other instanceof ViewGroup
+                            && candidate(other)) incoming.add(other);
                     hidden.add(other);
                     other.addOnAttachStateChangeListener(this);
                 }
@@ -103,6 +106,32 @@ final class BiliLiveLayout implements ViewTreeObserver.OnPreDrawListener, View.O
         return false;
     }
 
+    private boolean candidate(View child) {
+        return (slotId > 0 && child.getId() == slotId) || (allowUnnamed && child.getId() <= 0);
+    }
+
+    // The resource lookup can succeed even when this version creates an unnamed slot.
+    // Never infer ownership from the largest surface across the entire pager.
+    private ViewGroup replacement() {
+        if (!page.isShown() || page.getAlpha() <= .02f) return null;
+        ViewGroup named = null, unnamed = null;
+        boolean ambiguous = false;
+        for (int i = 0; i < page.getChildCount(); i++) {
+            View child = page.getChildAt(i);
+            if (!(child instanceof ViewGroup) || !candidate(child) || child.getAlpha() <= .02f
+                    || !child.isShown() || hidden.contains(child)) continue;
+            ViewGroup group = (ViewGroup)child;
+            if (child.getId() > 0) {
+                if (named != null) return null;
+                named = group;
+            } else if (NativePipBridgeHook.findSlotVideo(group) != null) {
+                if (unnamed != null) ambiguous = true;
+                unnamed = group;
+            }
+        }
+        return named != null ? named : ambiguous ? null : unnamed;
+    }
+
     // Reconnection can replace the surface independently of the room and the PiP
     // lifecycle. Prefer the same page even if its original top margin clips it.
     private void rebind() {
@@ -111,25 +140,19 @@ final class BiliLiveLayout implements ViewTreeObserver.OnPreDrawListener, View.O
         if (!under(slot, content)) {
             slot = null;
             if (under(page, content)) {
-                if (incoming != null && incoming.getParent() == page && hidden.remove(incoming)) {
-                    restore(incoming);
+                for (View pending : incoming) {
+                    if (pending.getParent() == page && hidden.remove(pending)) restore(pending);
                 }
-                // A fresh slot may still be clipped below the small window. Search
-                // the same page by ID, not the pager including its offscreen rooms.
-                for (int i = 0; slotId > 0 && i < page.getChildCount(); i++) {
-                    View child = page.getChildAt(i);
-                    if (child.getId() == slotId && child instanceof ViewGroup && child.isShown()) {
-                        slot = (ViewGroup)child;
-                        break;
-                    }
-                }
-            } else {
+                slot = replacement();
+            } else if (!allowUnnamed) {
                 page = null;
                 View next = NativePipBridgeHook.findLargestVideoView(content);
                 slot = slotFor(content, next, slotId);
                 if (slot != null) page = (ViewGroup)slot.getParent();
+            } else {
+                page = null;
             }
-            incoming = null;
+            incoming.clear();
         }
         if (slot != null) {
             // The replacement may have been attached just before the old output left.
@@ -149,7 +172,7 @@ final class BiliLiveLayout implements ViewTreeObserver.OnPreDrawListener, View.O
 
     @Override public boolean onPreDraw() {
         if (!under(video, slot) || !under(slot, content) || !video.isShown()) rebind();
-        if (slot == null) return true;
+        if (slot == null || !slot.isShown()) return true;
         isolate(video != null ? video : slot);
         if (video == null) return true;
         int w = content.getWidth(), h = content.getHeight();
@@ -178,11 +201,20 @@ final class BiliLiveLayout implements ViewTreeObserver.OnPreDrawListener, View.O
         return true;
     }
 
+    // A change in window geometry alone is not a change in the stream.
+    void sourceAspectChanged(Rational source) {
+        if (source.equals(aspect)) return;
+        aspect = source;
+        width = 0;
+        content.invalidate();
+    }
+
     void close() {
         ViewTreeObserver observer = content.getViewTreeObserver();
         if (observer.isAlive()) observer.removeOnPreDrawListener(this);
         for (View sibling : hidden) restore(sibling);
         hidden.clear();
+        incoming.clear();
         // The host already knows its current orientation and margins. Let it measure
         // again instead of restoring pre-PiP coordinates across a rotation.
         if (video != null) video.requestLayout();

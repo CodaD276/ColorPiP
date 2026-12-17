@@ -16,8 +16,9 @@ public final class PipConstants {
     public static final String ACTION_PIP_CLOSED = MODULE_PACKAGE + ".PIP_CLOSED";
     public static final String ACTION_PIP_ENTRY_COMMITTED = MODULE_PACKAGE + ".PIP_ENTRY_COMMITTED";
     public static final String PREFS_NAME = "colorpip_prefs";
-    public static final int MODULE_VERSION_CODE = 130;
-    public static final String MODULE_VERSION_NAME = "1.10.3";
+    public static final int MODULE_VERSION_CODE = 136;
+    public static final String MODULE_VERSION_NAME = "1.10.4";
+    public static final boolean IOS27_PREVIEW = true;
 
     public static final String KEY_APPEARANCE = "appearance_mode";
     public static final String KEY_MENU_APPEARANCE = "menu_appearance_mode";

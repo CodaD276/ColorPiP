@@ -26,7 +26,9 @@
     <string name="diag_live_probe">画中画探针已响应</string>
     <string name="diag_history">有历史加载记录</string>
     <string name="diag_player_count">%1$d / %2$d 个应用已应答</string>
-    <string name="diag_no_reply">模块无应答</string>
+    <string name="diag_no_reply">暂未收到回执</string>
+    <string name="diag_player_pending">视频应用待确认</string>
+    <string name="diag_player_retry">请在对应应用播放小窗时重新检测。</string>
     <string name="diag_unavailable">检测不可用</string>
     <string name="diag_timeout">检测超时</string>
     <string name="diag_targets_timeout">读取应用列表超时</string>

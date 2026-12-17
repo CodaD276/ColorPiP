@@ -118,7 +118,7 @@ public class CloseModel {
  case 11:m.session.owner="music";break;case 12:m.fail=true;break;}
  boolean allow=n==0 ||n==8 || n>=10;
  assert PipClose.isPlayerHost(m.pip,m.parent)==allow;
- assert PipClose.shouldExpand(m,m.parent)==allow;
+ assert PipClose.shouldExpand(m.pip,m.parent)==allow;
  if(n==11){assert !m.begin() && m.session.pauses==0 && m.commit==0;continue;}
  assert m.begin() && m.begin();assert m.session.pauses==1;
  assert m.leash.alpha>0 && m.leash.alpha<1 && m.commit==0;
@@ -132,19 +132,19 @@ public class CloseModel {
  }
  CloseModel app=new CloseModel();
  app.pip.topActivity=app.parent.topActivity=new ComponentName("tv.danmaku.bili");
- assert PipClose.shouldExpand(app,app.parent);
- assert !PipClose.shouldExpand(app,app.pip);
- app.pinned=false;assert !PipClose.shouldExpand(app,app.parent);
- app.pinned=true;app.parent.userId=1;assert !PipClose.shouldExpand(app,app.parent);
- app.parent.userId=0;app.parent.displayId=1;assert !PipClose.shouldExpand(app,app.parent);
- app.parent.displayId=0;app.parent.taskId=43;assert !PipClose.shouldExpand(app,app.parent);
- app.parent.taskId=44;app.parent.topActivity=new ComponentName("other");assert !PipClose.shouldExpand(app,app.parent);
+ assert PipClose.shouldExpand(app.pip,app.parent);
+ assert !PipClose.shouldExpand(app.pip,app.pip);
+ assert !PipClose.shouldExpand(null,app.parent);
+ app.parent.userId=1;assert !PipClose.shouldExpand(app.pip,app.parent);
+ app.parent.userId=0;app.parent.displayId=1;assert !PipClose.shouldExpand(app.pip,app.parent);
+ app.parent.displayId=0;app.parent.taskId=43;assert !PipClose.shouldExpand(app.pip,app.parent);
+ app.parent.taskId=44;app.parent.topActivity=new ComponentName("other");assert !PipClose.shouldExpand(app.pip,app.parent);
  app.parent.topActivity=app.pip.topActivity;
  app.session.owner="tv.danmaku.bili";
  CloseModel rejected=new CloseModel();rejected.session.gone=true;
  assert !rejected.begin() && !PipClose.isClosing(rejected);
  assert !PipClose.begin(new View(),rejected,rejected,null,"video",()->true);
- assert app.begin();assert !PipClose.shouldExpand(app,app.parent);PipClose.detach(app);
+ assert app.begin();assert !PipClose.shouldExpand(app.pip,app.parent);PipClose.detach(app);
  CloseModel stale=new CloseModel();stale.leash.valid=false;
  assert !stale.begin() && stale.session.pauses==0 : "invalid window received pause";
  stale.leash.valid=true;stale.mCloseAction=new Object();assert !stale.begin() && stale.session.pauses==0;

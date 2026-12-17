@@ -114,12 +114,12 @@ final class PipMenuPress {
         return motion;
     }
 
-    static final class PressMotion {
+    static final class PressMotion implements PressSpring.Receiver {
         final View view;
         ValueAnimator running;
         float velocity;
 
-        boolean transport;
+        boolean transport, tapFromRest;
         int skipDirection;
         View arrow;
 
@@ -134,8 +134,8 @@ final class PipMenuPress {
             // Keep position continuous and preserve velocity on all other retargets.
             if (tap && Math.abs(view.getScaleY() - 1f) < .012f && Math.abs(velocity) < 1f)
                 velocity = -1.8f;
-            boolean compress = target < 1f;
-            springTo(target, compress ? 28f : 17f, compress ? 26f : 30f, compress ? 220 : 400);
+            springTo(target, target < 1f ? PressSpring.RAIL_DOWN
+                    : target > 1f ? PressSpring.RAIL_ARM : PressSpring.RAIL_UP);
         }
 
         void transportTarget(boolean down, boolean committed, int direction) {
@@ -146,9 +146,12 @@ final class PipMenuPress {
                 Object icon = getFieldValue(view, "mImageView");
                 if (icon instanceof View) arrow = (View)icon;
             }
-            if (committed && Math.abs(view.getScaleY() - 1f) < .035f)
+            // A sub-frame tap needs an impulse. A second tap on a moving spring already has one.
+            if (down) tapFromRest = running == null || !running.isRunning();
+            if (committed && (!PipConstants.IOS27_PREVIEW || tapFromRest)
+                    && Math.abs(view.getScaleY() - 1f) < .035f)
                 velocity = Math.min(velocity, -4.8f);
-            springTo(down ? .90f : 1f, down ? 32f : 17f, down ? 21f : 30f, down ? 240 : 400);
+            springTo(down ? .90f : 1f, down ? PressSpring.TRANSPORT_DOWN : PressSpring.TRANSPORT_UP);
         }
 
         void target(boolean down) {
@@ -157,35 +160,25 @@ final class PipMenuPress {
                 apply(down ? .97f : 1f, 0);
                 return;
             }
-            springTo(down ? .97f : 1f, down ? 65f : 22f, down ? 0f : 46f, down ? 130 : 260);
+            springTo(down ? .97f : 1f, down ? PressSpring.CORNER_DOWN : PressSpring.CORNER_UP);
         }
 
-        void springTo(float target, float decay, float frequency, int durationMs) {
+        void springTo(float target, PressSpring profile) {
             if (running != null) running.cancel();
             if (!ValueAnimator.areAnimatorsEnabled()) {
                 apply(rail || transport ? 1f : target, 0);
                 return;
             }
-            float offset = view.getScaleY() - target;
-            float component = velocity + decay * offset;
-            running = ValueAnimator.ofFloat(0f, durationMs / 1000f);
-            running.setDuration(durationMs);
+            float start = view.getScaleY(), speed = velocity;
+            running = ValueAnimator.ofFloat(0f, profile.durationMs / 1000f);
+            running.setDuration(profile.durationMs);
             running.setInterpolator(new android.view.animation.LinearInterpolator());
-            running.addUpdateListener(animation -> {
-                float t = (float)animation.getAnimatedValue();
-                if (animation.getAnimatedFraction() >= 1f) { apply(target, 0); return; }
-                double wave = frequency * t;
-                double shape = frequency == 0f ? offset + component*t
-                        : offset*Math.cos(wave) + component*Math.sin(wave)/frequency;
-                double derivative = frequency == 0f ? component
-                        : -offset*frequency*Math.sin(wave) + component*Math.cos(wave);
-                double envelope = Math.exp(-decay*t);
-                apply(target + (float)(envelope*shape), (float)(envelope*(derivative-decay*shape)));
-            });
+            running.addUpdateListener(animation ->
+                    profile.at(start, speed, target, (float)animation.getAnimatedValue(), this));
             running.start();
         }
 
-        void apply(float scale, float speed) {
+        @Override public void apply(float scale, float speed) {
             velocity = speed;
             view.setScaleY(scale);
             if (rail) {
@@ -225,15 +218,26 @@ final class PipMenuPress {
 
             @Override
             public boolean onTouch(View view, MotionEvent event) {
-                if (binding.original != null && binding.original.onTouch(view, event)) return true;
+                boolean consumed = binding.original != null && binding.original.onTouch(view, event);
+                if (consumed && !glassPressed) return true;
                 PipConfig cfg = getConfig();
-                if (!cfg.globalEnabled) return false;
+                if (consumed || !cfg.globalEnabled || (glassPressed && (cfg.menuStyle != PipConstants.MENU_STYLE_IOS
+                        || (pressedAlpha >= 0f) != (cfg.iosRenderMode == PipConstants.IOS_RENDER_PERFORMANCE)))) {
+                    if (glassPressed) {
+                        glassPressed = false;
+                        if (pressedAlpha >= 0f) view.setAlpha(pressedAlpha);
+                        pressedAlpha = -1f;
+                        clearPressMotion(view);
+                    }
+                    return consumed;
+                }
                 int action = event.getActionMasked();
-                if (cfg.menuStyle == PipConstants.MENU_STYLE_IOS || glassPressed) {
+                if (cfg.menuStyle == PipConstants.MENU_STYLE_IOS) {
                     boolean down = action == MotionEvent.ACTION_DOWN;
                     boolean outside = action == MotionEvent.ACTION_MOVE && (event.getX() < 0 || event.getY() < 0
                             || event.getX() >= view.getWidth() || event.getY() >= view.getHeight());
-                    boolean release = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || outside;
+                    boolean release = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                            || action == MotionEvent.ACTION_OUTSIDE || outside;
                     if (!down && !(glassPressed && release)) return false;
                     glassPressed = down;
                     if (down) {

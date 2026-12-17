@@ -7,7 +7,7 @@
 <p align="center">为 ColorOS 的系统小窗加入自由缩放、玻璃控件和更细的播放手势。</p>
 
 <p align="center">
-  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.3 · GPL-3.0-only</strong>
+  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.4 · GPL-3.0-only</strong>
 </p>
 
 <p align="center">
@@ -17,6 +17,15 @@
   <a href="#从源码编译">编译</a> ·
   <a href="README.md">English</a>
 </p>
+
+## 1.10.4 正式版
+
+- **小窗字幕**　部分 YouTube 播放器的字幕现在会随小窗缩放。返回应用后恢复播放器自己的布局，已有独立播放设置继续优先生效。
+- **哔哩哔哩**　适配的国内版播放器保留自身的全屏状态。字幕字号更新失败时，可在下次排版时重试。直播间替换播放容器时会重新对齐视频和界面。
+- **按键反馈**　使用 iOS 布局的「偏重视觉」档时，播放、快退和快进键松手时有更明显的回弹，随后轻微回缩并收稳。
+- **诊断**　视频应用暂未回复时单独提示待确认。播放小窗时可重新检测。已卸载应用的旧配置不再被计入权限异常。
+
+本轮候选版在 OPPO PMX110（ColorOS 17.0.1.202）上验证，包含哔哩哔哩国内版 9.17.0 和 YouTube 21.35.448（含 Morphe 扩展）。ColorOS 16 本轮仅做离线检查。在匹配的旧版小窗接口上，如果 ColorPiP 接管了哔哩哔哩小窗，并能确认原播放任务和媒体会话，从应用图标或使用相同启动方式的系统媒体卡片打开时，会尝试返回原播放器。关窗仍由系统处理。
 
 ## 1.10.3 正式版
 
@@ -99,7 +108,7 @@ B 站国内版、国际版和 HD 版按包名分别识别。Chronos 原生字幕
 python build.py
 ```
 
-开发 APK 输出到 `dist/ColorPiP-v1.10.3-dev.apk`。使用自己的发布密钥时，设置 `COLORPIP_KEYSTORE`、`COLORPIP_KEYSTORE_PASS` 和 `COLORPIP_KEY_ALIAS`，然后运行 `python build.py --release`。可用 `COLORPIP_KEY_PASS` 提供不同的密钥口令。
+开发 APK 输出到 `dist/ColorPiP-v1.10.4-dev.apk`。使用自己的发布密钥时，设置 `COLORPIP_KEYSTORE`、`COLORPIP_KEYSTORE_PASS` 和 `COLORPIP_KEY_ALIAS`，然后运行 `python build.py --release`。可用 `COLORPIP_KEY_PASS` 提供不同的密钥口令。
 
 [离线验证说明](tests/README.md)
 

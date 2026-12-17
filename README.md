@@ -7,7 +7,7 @@
 <p align="center">Flexible sizing, glass controls, and playback gestures for ColorOS picture-in-picture.</p>
 
 <p align="center">
-  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.3 · GPL-3.0-only</strong>
+  <strong>ColorOS 16–17 · LSPosed API 93+ · 1.10.4 · GPL-3.0-only</strong>
 </p>
 
 <p align="center">
@@ -17,6 +17,15 @@
   <a href="#build-from-source">Build</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
+
+## New in 1.10.4
+
+- **Captions** scale with PiP on supported YouTube players. Returning to the app restores its layout. Existing per-app playback overrides take priority.
+- **Bilibili** retains its own fullscreen state on supported mainland players. Failed caption size updates can be retried on the next layout pass. Live video realigns when the room replaces its player container.
+- **Controls** in the iOS layout’s Quality mode rebound more distinctly on release. Play, rewind, and fast-forward contract slightly before settling.
+- **Diagnostics** distinguishes pending player replies from faults. Check again during PiP playback. Profiles for uninstalled apps no longer count as permission problems.
+
+Candidates were tested on an OPPO PMX110 (ColorOS 17.0.1.202) with Bilibili mainland 9.17.0 and YouTube 21.35.448 with Morphe extensions. ColorOS 16 received offline checks only. On supported legacy PiP implementations, ColorPiP tries to restore the Bilibili player when you tap the app icon or a media card that launches the app the same way. This requires ColorPiP to be managing the window and able to identify the original task and media session. The system still handles closing the window.
 
 ## New in 1.10.3
 
@@ -99,7 +108,7 @@ Use Python 3, JDK 17+, Android SDK Platform 36, and Build Tools 36.0.0. Set `JAV
 python build.py
 ```
 
-The development APK is written to `dist/ColorPiP-v1.10.3-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
+The development APK is written to `dist/ColorPiP-v1.10.4-dev.apk`. To sign with your own publisher certificate, set `COLORPIP_KEYSTORE`, `COLORPIP_KEYSTORE_PASS`, and `COLORPIP_KEY_ALIAS`, then run `python build.py --release`. Set `COLORPIP_KEY_PASS` if the key uses a different password.
 
 [Offline verification](tests/README.md)
 

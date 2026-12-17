@@ -3,6 +3,8 @@ package com.local.colorpip.xposed;
 import android.util.Log;
 
 import java.io.File;
+import java.lang.reflect.Method;
+import java.util.WeakHashMap;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,58 +24,124 @@ final class ChronosSubtitleLayout {
     private static final Pattern VECTOR = Pattern.compile(
             "\\b(?:function\\s+ri\\s*\\(|ri\\s*=\\s*(?:function\\b|(?:\\([^)]*\\)|[\\w$]+)\\s*=>))");
 
-    // null until an actual script pair has been checked in this process.
-    static volatile Boolean lastPairMatched;
+    // The host can preload a second player. Evidence belongs to a package and its
+    // engine pointer. Neither map retains a player, package, path or script text.
+    static final class Scripts { volatile Boolean matched; }
+    private static final Object scriptFiles = new Object();
+    private static final WeakHashMap<Object, Scripts> packages = new WeakHashMap<>();
+    private static final WeakHashMap<Object, Binding> engines = new WeakHashMap<>();
+    private static final class Binding {
+        final long pointer;
+        final Scripts scripts;
+
+        Binding(long pointer, Scripts scripts) {
+            this.pointer = pointer;
+            this.scripts = scripts;
+        }
+    }
+
+    static synchronized Scripts scripts(Object engine, long pointer) {
+        Binding binding = engines.get(engine);
+        return binding != null && binding.pointer == pointer ? binding.scripts : null;
+    }
+
+    static synchronized void bind(Object engine, long pointer, Scripts scripts) {
+        if (scripts == null) engines.remove(engine);
+        else engines.put(engine, new Binding(pointer, scripts));
+    }
+
+    private static synchronized Scripts packageScripts(Object source) {
+        return packages.computeIfAbsent(source, ignored -> new Scripts());
+    }
 
     private ChronosSubtitleLayout() {}
 
     static void install(ClassLoader loader) {
         Class<?> type = XposedHelpers.findClassIfExists("com.bilibili.cron.ChronosPackage", loader);
-        if (type == null) return;
-        final java.lang.reflect.Method sandbox;
+        Class<?> engine = XposedHelpers.findClassIfExists("com.bilibili.cron.ChronosEngine", loader);
+        if (type == null || engine == null) return;
+        final Method sandbox;
+        final java.lang.reflect.Field pointer;
         try {
             sandbox = type.getDeclaredMethod("nativeSandBoxDirectory", long.class);
             sandbox.setAccessible(true);
+            pointer = type.getDeclaredField("nativePtr");
+            pointer.setAccessible(true);
         } catch (ReflectiveOperationException ignored) {
             return;
         }
         XposedBridge.hookAllMethods(type, "nativeExtractContentsIfNeeded", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
-                if (!NativePipBridgeHook.bridgeEnabled() || !Boolean.TRUE.equals(param.getResult()) || param.args.length != 1) return;
-                try {
-                    Object directory = sandbox.invoke(param.thisObject, param.args[0]);
-                    if (directory instanceof String) inspectDirectory((String) directory);
-                } catch (Throwable e) {
-                    Log.w("ColorPiPCC", "Chronos subtitle package was not patched", e);
+                if (param.args.length != 1 || !(param.args[0] instanceof Long)) return;
+                Scripts pair = packageScripts(param.thisObject);
+                pair.matched = null;
+                if (NativePipBridgeHook.bridgeEnabled() && Boolean.TRUE.equals(param.getResult()))
+                    inspect(pair, sandbox, param.thisObject, (Long)param.args[0], true);
+            }
+        });
+        // Both the boolean and callback signatures start with (pointer, package, entry).
+        XposedBridge.hookAllMethods(engine, "nativeRunPackage", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (param.args.length < 2 || !(param.args[0] instanceof Long) || !type.isInstance(param.args[1])) return;
+                long ptr = (Long)param.args[0];
+                if (param.getThrowable() != null || Boolean.FALSE.equals(param.getResult())
+                        || !NativePipBridgeHook.bridgeEnabled()) {
+                    bind(param.thisObject, ptr, null);
+                    return;
                 }
+                Object source = param.args[1];
+                Scripts pair = packageScripts(source);
+                // A cached package can skip extraction after process restart.
+                // Only recognize a complete, already patched pair on this path.
+                if (pair.matched == null) {
+                    try {
+                        inspect(pair, sandbox, source, pointer.getLong(source), false);
+                    } catch (IllegalAccessException ignored) {}
+                }
+                bind(param.thisObject, ptr, pair);
             }
         });
     }
 
-    private static synchronized void inspectDirectory(String directory) throws Exception {
+    private static void inspect(Scripts pair, Method sandbox, Object source, long ptr, boolean install) {
+        if (ptr == 0L) return;
+        try {
+            Object directory = sandbox.invoke(source, ptr);
+            if (directory instanceof String) {
+                synchronized (scriptFiles) {
+                    pair.matched = inspectDirectory((String) directory, install);
+                }
+            }
+        } catch (Throwable e) {
+            Log.w("ColorPiPCC", "Chronos subtitle package could not be verified");
+        }
+    }
+
+    static Boolean inspectDirectory(String directory, boolean install) throws Exception {
         File root = new File(directory).getCanonicalFile();
         if ("sandbox".equals(root.getName())) root = root.getParentFile();
-        if (root == null || !root.getPath().contains("/tv.danmaku.bili/files/cron/")) return;
+        if (root == null || !root.getPath().replace(File.separatorChar, '/').contains("/tv.danmaku.bili/files/cron/")) return null;
         Path entry = root.toPath().resolve(ENTRY);
         Path mainPath = entry.resolve("index_main.js");
         Path workerPath = entry.resolve("@cronc.worker.dfm_script.js");
+        // Other Chronos packages (gifts, etc.) do not carry the on-demand entry.
+        if (!Files.isDirectory(entry)) return null;
         if (!Files.isRegularFile(mainPath) || !Files.isRegularFile(workerPath)
                 || !mainPath.toRealPath().startsWith(root.toPath())
-                || !workerPath.toRealPath().startsWith(root.toPath())) return;
-        lastPairMatched = null;
+                || !workerPath.toRealPath().startsWith(root.toPath())) return null;
         String main = Files.readString(mainPath, StandardCharsets.UTF_8);
         String worker = Files.readString(workerPath, StandardCharsets.UTF_8);
         String[] pair = prepare(main, worker);
         if (pair == null) {
-            lastPairMatched = false;
             Log.w("ColorPiPCC", "Unknown or mismatched Chronos scripts, keeping original pair");
-            return;
+            return false;
         }
         if (!main.equals(pair[0]) || !worker.equals(pair[1])) {
+            if (!install) return false;
             ChronosScriptPair.install(mainPath, workerPath, main, worker, pair);
             Log.i("ColorPiPCC", "Bilibili native subtitle layout enabled");
         }
-        lastPairMatched = true;
+        return true;
     }
 
     static String[] prepare(String main, String worker) {

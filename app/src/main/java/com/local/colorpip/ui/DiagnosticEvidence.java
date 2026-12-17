@@ -29,6 +29,7 @@ final class DiagnosticEvidence {
     final String framework, launcher, players, playerDetails;
     final String frameworkCapabilities, menuCapabilities;
     final boolean frameworkUnavailable, aspectFallback;
+    final boolean playersPending, hasInstalledApps, permissionsOk;
     final boolean frameworkReady, frameworkChanged, launcherChanged, playersChanged, readinessUnknown;
 
     DiagnosticEvidence(Context context, DiagReport report) {
@@ -54,9 +55,12 @@ final class DiagnosticEvidence {
         Matcher bridge = BRIDGE.matcher(report.lspFilteredLogs);
         while (bridge.find()) history.put(bridge.group(2), bridge.group(1));
         int total = 0, replies = 0;
-        boolean different = false;
+        boolean different = false, installed = false, allowed = report.appLookupError == 0;
         StringBuilder list = new StringBuilder();
         for (AppDiagItem item : report.appItems) {
+            if (!item.installed) continue;
+            installed = true;
+            allowed &= Boolean.TRUE.equals(item.pipAllowed);
             if (!item.isPlayerTarget()) continue;
             Reply result = report.processes.get(item.pkg);
             if (total++ != 0) list.append('\n');
@@ -64,6 +68,9 @@ final class DiagnosticEvidence {
             different |= changed(result);
             list.append(item.label).append(" · ").append(playerStatus(context, item.pkg, result));
         }
+        hasInstalledApps = installed;
+        permissionsOk = allowed;
+        playersPending = replies < total;
         playersChanged = different;
         playerDetails = total == 0 ? context.getString(report.appLookupError == 0
                 ? R.string.no_target_installed : report.appLookupError) : list.toString();

@@ -67,13 +67,16 @@ final class PipWindow {
 
     // Resolve at intent boundaries only, never on a motion event or a rendered frame.
     static boolean canOwn(Context context, Object controller, String pkg, MediaController selected) {
-        if (selected == null || pkg == null || getFieldValue(controller, "mCloseAction") != null) return false;
         Object state = getFieldValue(controller, "mPipTransitionState");
-        Object task = callMethodZero(state, "getPipTaskInfo");
-        if (!pkg.equals(PipClose.owner(task))) return false;
+        return canOwn(context, controller, pkg, selected, callMethodZero(state, "getPipTaskInfo"));
+    }
+
+    static boolean canOwn(Context context, Object controller, String pkg, MediaController selected, Object task) {
+        if (selected == null || pkg == null || getFieldValue(controller, "mCloseAction") != null) return false;
         Object params = getFieldValue(task, "pictureInPictureParams");
         if (callMethodZero(params, "getCloseAction") != null) return false;
         try {
+            if (!PipClose.matches(PipClose.owner(task), pkg, selected.getPackageName())) return false;
             ApplicationInfo app = context.getPackageManager().getApplicationInfo(pkg, 0);
             if (!video(pkg, app.category) || !Integer.valueOf(android.os.Process.myUid() / 100000)
                     .equals(getFieldValue(task, "userId"))) return false;

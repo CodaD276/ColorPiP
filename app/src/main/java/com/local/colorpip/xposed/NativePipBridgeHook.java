@@ -138,12 +138,14 @@ public final class NativePipBridgeHook {
     private static float lastSubtitlePixels = -1;
     private static WeakReference<Object> lastSubtitleEngine = new WeakReference<>(null);
     private static long lastSubtitlePtr;
+    private static ChronosSubtitleLayout.Scripts lastSubtitleScripts;
     private static volatile ChronosVideoSizeDelivery deliveredChronosVideoSize;
 
     private static final class ChronosVideoSizeDelivery {
         final WeakReference<Object> engine;
         final long pointer;
         final String payload;
+        final long generation = playbackGeneration;
 
         ChronosVideoSizeDelivery(Object engine, long pointer, String payload) {
             this.engine = new WeakReference<>(engine);
@@ -151,8 +153,10 @@ public final class NativePipBridgeHook {
             this.payload = payload;
         }
 
-        boolean matches(Object engine, long pointer, String payload) {
-            return this.pointer == pointer && this.engine.get() == engine && this.payload.equals(payload);
+        boolean current() {
+            Object source = engine.get();
+            return source != null && source == activeChronosRef.get() && pointer == activeChronosPtr
+                    && generation == playbackGeneration;
         }
     }
 
@@ -230,7 +234,6 @@ public final class NativePipBridgeHook {
     private static volatile double prePipDanmakuBaseScale = -1.0;
     private static volatile ChronosFrame lastPrePipSubtitleConfigFrame;
     private static volatile ChronosFrame lastPrePipSafeAreaFrame;
-    private static volatile ChronosFrame lastPrePipFullScreenFrame;
     private static volatile ChronosFrame lastPrePipVideoSizeFrame;
     private static volatile ChronosFrame lastChronosPlaybackFrame;
     private static volatile float lastNonZeroPlaybackRate = 1.0f;
@@ -447,7 +450,8 @@ public final class NativePipBridgeHook {
         if (lastOriginalConfigFrame != null || lastOriginalFilterFrame != null || lastStoryRectFrame != null)
             flags |= ProcessProbe.TRACK_CONFIG;
         if (lastPrePipSubtitleConfigFrame != null) flags |= ProcessProbe.SUBTITLE_CONFIG;
-        Boolean pair = ChronosSubtitleLayout.lastPairMatched;
+        ChronosSubtitleLayout.Scripts scripts = ChronosSubtitleLayout.scripts(activeChronosRef.get(), activeChronosPtr);
+        Boolean pair = scripts == null ? null : scripts.matched;
         if (pair != null) flags |= pair ? ProcessProbe.SCRIPTS_READY : ProcessProbe.SCRIPTS_SKIPPED;
         return flags;
     }
@@ -1184,6 +1188,8 @@ public final class NativePipBridgeHook {
                                                 || entry != lastPipEnteredUptimeMs) return;
                                         // Intrinsic dimensions of the active player are authoritative.
                                         if (getIjkWidth() != w || getIjkHeight() != h) return;
+                                        BiliLiveLayout room = liveLayout;
+                                        if (room != null) room.sourceAspectChanged(new Rational(w, h));
                                         syncPipAspectRatioWhileInPip(act);
                                     });
                                 } else {
@@ -4353,10 +4359,11 @@ public final class NativePipBridgeHook {
         MAIN_HANDLER.removeCallbacks(APPLY_CHRONOS_RESIZE);
         lastStoryRectFrame = lastOriginalFilterFrame = lastOriginalConfigFrame = lastPrePipSubtitleConfigFrame = null;
         lastPrePipSafeAreaFrame = null;
-        lastPrePipFullScreenFrame = lastPrePipVideoSizeFrame = lastChronosPlaybackFrame = null;
+        lastPrePipVideoSizeFrame = lastChronosPlaybackFrame = null;
         prePipDanmakuBaseScale = -1;
         lastNonZeroPlaybackRate = 1f;
         lastSubtitlePixels = -1f;
+        lastSubtitleScripts = null;
         onlineInfo = null;
         deliveredChronosVideoSize = null;
     }
@@ -4373,14 +4380,20 @@ public final class NativePipBridgeHook {
                     if (!bridgeEnabled() || liveLayout != null || Boolean.TRUE.equals(SENDING_MODIFIED_CHRONOS.get())
                             || param.args.length < 2 || !(param.args[1] instanceof byte[])) return;
                     long ptr = param.args[0] instanceof Long ? (Long)param.args[0] : 0L;
-                    if (param.thisObject != null && ptr != 0L &&
-                            (param.thisObject != activeChronosRef.get() || activeChronosPtr != ptr)) {
+                    if (param.thisObject == null || ptr == 0L) return;
+                    if (param.thisObject != activeChronosRef.get() || activeChronosPtr != ptr) {
                         clearChronosItem();
                         activeChronosRef = new WeakReference<>(param.thisObject);
                         activeChronosPtr = ptr;
                     }
-                    byte[] modified = processChronosMessage((byte[]) param.args[1]);
+                    byte[] modified = processChronosMessage((byte[]) param.args[1], param);
                     if (modified != null) param.args[1] = modified;
+                }
+
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.getThrowable() != null || !PIP.active()) return;
+                    ChronosVideoSizeDelivery sent = (ChronosVideoSizeDelivery) param.getObjectExtra("colorpip.size");
+                    if (sent != null && sent.current()) deliveredChronosVideoSize = sent;
                 }
             };
             XposedBridge.hookAllMethods(chronosCls, "nativeSendMessageAsync", send);
@@ -4413,6 +4426,10 @@ public final class NativePipBridgeHook {
     }
 
     private static byte[] processChronosMessage(byte[] raw) {
+        return processChronosMessage(raw, null);
+    }
+
+    private static byte[] processChronosMessage(byte[] raw, XC_MethodHook.MethodHookParam call) {
         ChronosFrame frame = ChronosFrame.parse(raw);
         if (frame == null) {
             return null;
@@ -4471,18 +4488,13 @@ public final class NativePipBridgeHook {
                 || text.contains("\"panelHeight\"")
                 || text.contains("\"panel_height\"")
                 || text.contains("ComponentsHeight");
-        boolean hasFullScreenKeys = text.contains("\"fullScreen\"")
-                || text.contains("\"fullscreen\"")
-                || text.contains("PlayerFullScreen");
-        boolean hasLayoutKeys = hasSafeAreaKeys || hasFullScreenKeys;
-
         boolean settings = !isVideoSizeMsg && (text.contains("Danmaku") || text.contains("Subtitle")
                 || text.contains("\"switchState\"") || text.contains("\"switch_state\"")
                 || text.contains("\"screenOccupancy\"") || text.contains("\"screen_occupancy\"")
                 || text.contains("\"blockBottom") || text.contains("\"block_bottom")
                 || text.contains("\"subtitleConfig\"") || text.contains("\"subtitle_config\""));
         ChronosSettings changes = settings ? ChronosSettings.read(frame) : null;
-        if (changes == null && !isVideoSizeMsg && !hasLayoutKeys) return null;
+        if (changes == null && !isVideoSizeMsg && !hasSafeAreaKeys) return null;
         boolean hasSubtitleKeys = changes != null && changes.subtitles != null;
         boolean trackChange = changes != null && (changes.tracks != null || changes.filters != null || changes.story != null);
         if (changes != null) {
@@ -4509,9 +4521,6 @@ public final class NativePipBridgeHook {
             if (hasSafeAreaKeys) {
                 lastPrePipSafeAreaFrame = frame;
             }
-            if (hasFullScreenKeys) {
-                lastPrePipFullScreenFrame = frame;
-            }
             return null;
         }
 
@@ -4524,7 +4533,7 @@ public final class NativePipBridgeHook {
                 modified = true;
             }
         }
-        if (hasLayoutKeys) {
+        if (hasSafeAreaKeys) {
             String layoutPatched = patchChronosPortraitLayoutJson(working);
             if (layoutPatched != null) {
                 working = layoutPatched;
@@ -4541,10 +4550,12 @@ public final class NativePipBridgeHook {
                 modified = true;
             }
         }
-        if (isVideoSizeMsg && PipConstants.BILI_PACKAGE.equals(targetPkg)) {
-            rememberChronosVideoSize(activeChronosRef.get(), activeChronosPtr, working);
+        byte[] encoded = modified ? ChronosFrame.encode(frame, working) : null;
+        if (isVideoSizeMsg && encoded != null && call != null && PipConstants.BILI_PACKAGE.equals(targetPkg)) {
+            call.setObjectExtra("colorpip.size", new ChronosVideoSizeDelivery(
+                    call.thisObject, (Long) call.args[0], working));
         }
-        return modified ? ChronosFrame.encode(frame, working) : null;
+        return encoded;
     }
 
     private static void sendChronosPlaybackSync(float rate, long posMs) {
@@ -4583,18 +4594,17 @@ public final class NativePipBridgeHook {
         } catch (Throwable ignored) {}
     }
 
-    private static void sendChronosFramePayload(Object engine, long ptr, ChronosFrame base, String json) {
-        if (engine == null || ptr == 0L || base == null || json == null) {
-            return;
-        }
+    // Success only means the JNI call returned. Never suppress a retry after a failed dispatch.
+    private static boolean sendChronosFramePayload(Object engine, long ptr, ChronosFrame base, String json) {
+        if (engine == null || ptr == 0L || base == null || json == null) return false;
         byte[] encoded = ChronosFrame.encode(base, json);
-        if (encoded == null) {
-            return;
-        }
+        if (encoded == null) return false;
         SENDING_MODIFIED_CHRONOS.set(Boolean.TRUE);
         try {
             XposedHelpers.callMethod(engine, "nativeSendMessageAsync", ptr, encoded, null);
+            return true;
         } catch (Throwable ignored) {
+            return false;
         } finally {
             SENDING_MODIFIED_CHRONOS.remove();
         }
@@ -4613,10 +4623,7 @@ public final class NativePipBridgeHook {
         ChronosFrame vsFrame = lastPrePipVideoSizeFrame;
         if (vsFrame != null && vsFrame.json != null) {
             String payload = enteringPip ? patchChronosVideoSizeJson(vsFrame.json) : vsFrame.json;
-            if (payload != null) {
-                sendChronosFramePayload(engine, ptr, vsFrame, payload);
-                if (enteringPip && PipConstants.BILI_PACKAGE.equals(targetPkg)) rememberChronosVideoSize(engine, ptr, payload);
-            }
+            if (payload != null) sendChronosVideoSize(engine, ptr, vsFrame, payload, enteringPip);
         }
         sendChronosOverlays(engine, ptr, enteringPip, enteringPip ? null : config);
         ChronosFrame saFrame = lastPrePipSafeAreaFrame;
@@ -4626,14 +4633,6 @@ public final class NativePipBridgeHook {
                 sendChronosFramePayload(engine, ptr, saFrame, payload);
             }
         }
-        ChronosFrame fsFrame = lastPrePipFullScreenFrame;
-        if (fsFrame != null && fsFrame != saFrame && fsFrame.json != null) {
-            String payload = enteringPip ? patchChronosPortraitLayoutJson(fsFrame.json) : fsFrame.json;
-            if (payload != null) {
-                sendChronosFramePayload(engine, ptr, fsFrame, payload);
-            }
-        }
-
     }
 
     private static void sendChronosOverlays(Object engine, long ptr, boolean entering, PipConfig previous) {
@@ -4667,34 +4666,46 @@ public final class NativePipBridgeHook {
     }
 
     private static void sendChronosSubtitlePixels(Object engine, long ptr, boolean entering) {
-        if (!PipConstants.BILI_PACKAGE.equals(targetPkg) || Boolean.FALSE.equals(ChronosSubtitleLayout.lastPairMatched)) return;
+        if (!PipConstants.BILI_PACKAGE.equals(targetPkg) || engine == null || ptr == 0L
+                || engine != activeChronosRef.get() || ptr != activeChronosPtr) return;
+        ChronosSubtitleLayout.Scripts scripts = ChronosSubtitleLayout.scripts(engine, ptr);
+        if (scripts == null) return;
+        boolean owner = engine == lastSubtitleEngine.get() && ptr == lastSubtitlePtr && scripts == lastSubtitleScripts;
+        // A changed or missing package blocks new writes, but the engine we changed still needs its reset.
+        if (!entering && (!owner || lastSubtitlePixels <= 0f)) return;
         ChronosFrame layout = lastPrePipSubtitleConfigFrame;
         View video = cachedPipVideoViewRef.get();
         if (layout == null || (entering && (video == null || lastAppliedViewportW <= 0))) return;
         float pixels = 0f;
         if (entering) {
+            if (!Boolean.TRUE.equals(scripts.matched)) return;
             float desired = scaledOverlaySp(video, true) * video.getResources().getDisplayMetrics().density;
             // The native renderer can wrap cues. Bound font size by horizontal space so a
             // cue that needs two lines at maximum size fits similarly at the normal minimum.
             pixels = Math.round(Math.min(desired, lastAppliedViewportW * .046f) * chronosPixelScale() * 4) / 4f;
         }
-        if (pixels == lastSubtitlePixels && engine == lastSubtitleEngine.get() && ptr == lastSubtitlePtr) return;
+        if (owner && pixels == lastSubtitlePixels) return;
         try {
             // Send only layout data. The native player's active language tracks remain untouched.
             JSONObject update = new JSONObject().put("method", "OnDanmakuConfigChanged")
                     .put("args", new JSONObject().put("subtitle_config",
                             new JSONObject().put("colorpip_subtitle_px", pixels)));
-            sendChronosFramePayload(engine, ptr, layout, update.toString());
+            long generation = playbackGeneration;
+            if (!sendChronosFramePayload(engine, ptr, layout, update.toString())
+                    || generation != playbackGeneration || engine != activeChronosRef.get() || ptr != activeChronosPtr
+                    || scripts != ChronosSubtitleLayout.scripts(engine, ptr)) return;
             lastSubtitlePixels = pixels;
             lastSubtitleEngine = new WeakReference<>(engine);
             lastSubtitlePtr = ptr;
+            lastSubtitleScripts = scripts;
             android.util.Log.d("ColorPiPCC", "Native subtitle viewport font=" + pixels + "px");
         } catch (org.json.JSONException ignored) {}
     }
 
-    private static void rememberChronosVideoSize(Object engine, long ptr, String payload) {
-        ChronosVideoSizeDelivery delivered = deliveredChronosVideoSize;
-        if (engine != null && ptr != 0L && (delivered == null || !delivered.matches(engine, ptr, payload))) {
+    private static void sendChronosVideoSize(Object engine, long ptr, ChronosFrame frame, String payload, boolean entering) {
+        long generation = playbackGeneration;
+        if (sendChronosFramePayload(engine, ptr, frame, payload) && entering && PipConstants.BILI_PACKAGE.equals(targetPkg)
+                && generation == playbackGeneration && engine == activeChronosRef.get() && ptr == activeChronosPtr) {
             deliveredChronosVideoSize = new ChronosVideoSizeDelivery(engine, ptr, payload);
         }
     }
@@ -4711,11 +4722,8 @@ public final class NativePipBridgeHook {
         ChronosFrame vsFrame = lastPrePipVideoSizeFrame;
         String payload = vsFrame == null ? null : patchChronosVideoSizeJson(vsFrame.json);
         ChronosVideoSizeDelivery delivered = deliveredChronosVideoSize;
-        if (payload != null && (delivered == null || !delivered.matches(engine, ptr, payload))) {
-            sendChronosFramePayload(engine, ptr, vsFrame, payload);
-            if (PipConstants.BILI_PACKAGE.equals(targetPkg)) {
-                rememberChronosVideoSize(engine, ptr, payload);
-            }
+        if (payload != null && (delivered == null || !delivered.current() || !payload.equals(delivered.payload))) {
+            sendChronosVideoSize(engine, ptr, vsFrame, payload, true);
         }
         ChronosFrame origFrame = lastOriginalConfigFrame;
         if (config.danmakuKeep && userDanmakuVisibleBeforePip) {
@@ -4913,15 +4921,7 @@ public final class NativePipBridgeHook {
                     changed = true;
                 }
             }
-            // Bilibili clears live comments on fullscreen mode changes. PiP is a viewport resize.
-            if (!PipConstants.BILI_PACKAGE.equals(targetPkg)) {
-                for (String fsKey : new String[]{"fullScreen", "fullscreen"}) {
-                    if (obj.has(fsKey) && obj.opt(fsKey) instanceof Boolean && !((Boolean) obj.opt(fsKey))) {
-                        obj.put(fsKey, true);
-                        changed = true;
-                    }
-                }
-            }
+            // PiP changes the viewport, never the host player's fullscreen state.
             Iterator<String> keys = obj.keys();
             while (keys.hasNext()) {
                 String k = keys.next();

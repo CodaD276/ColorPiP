@@ -843,7 +843,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         boolean l2Ok = evidence.frameworkReady;
         boolean l3Fresh = r.systemUi == SystemUiStatus.READY;
         boolean mismatch = r.systemUi == SystemUiStatus.VERSION_MISMATCH;
-        boolean l4Ok = allInstalledAppsPipAllowed(r);
+        boolean l4Ok = evidence.permissionsOk;
 
         int issues = 0;
         if (!l1Ok) issues++;
@@ -865,8 +865,8 @@ public class DiagnosticsActivity extends AppearanceActivity {
         else if (!l3Fresh) summaryTitleView.setText(r.systemLabel());
         else if (changed) summaryTitleView.setText(R.string.diag_version_warning);
         else if (partial) summaryTitleView.setText(R.string.diag_partial);
-        else if (issues == 0) summaryTitleView.setText(R.string.all_clear);
-        else summaryTitleView.setText(issueCount);
+        else if (issues > 0) summaryTitleView.setText(issueCount);
+        else summaryTitleView.setText(evidence.playersPending ? R.string.diag_player_pending : R.string.all_clear);
 
         recheck.setText(R.string.recheck);
 
@@ -889,6 +889,8 @@ public class DiagnosticsActivity extends AppearanceActivity {
         String message = getString(!cfg.globalEnabled ? R.string.disabled
                 : l3Fresh && changed ? R.string.diag_reload_affected : statusExplanation(r.systemUi));
         if (cfg.globalEnabled && changed) message += "\n" + evidence.reloadAdvice(this);
+        if (cfg.globalEnabled && !warn && evidence.playersPending)
+            message += "\n" + getString(R.string.diag_player_retry);
         versionReason.setText(warn && issues > 1 ? message + " · " + issueCount : message);
         topologyContainer.bind(r, evidence, running, cfg.globalEnabled);
 
@@ -1004,7 +1006,7 @@ public class DiagnosticsActivity extends AppearanceActivity {
         // Layer 4: Target Video Apps
         String l4Status = r.appLookupError != 0 ? getString(R.string.diag_unavailable)
                 : evidence.playersChanged ? getString(R.string.diag_other_version)
-                : r.appItems.isEmpty() ? getString(R.string.no_targets)
+                : !evidence.hasInstalledApps ? getString(R.string.no_targets)
                 : getString(l4Ok ? R.string.permissions_ok : R.string.check_needed);
         int l4Color = l4Ok && !evidence.playersChanged ? palette.systemGreen : palette.systemOrange;
         StringBuilder l4Detail = new StringBuilder();
@@ -1502,15 +1504,5 @@ public class DiagnosticsActivity extends AppearanceActivity {
             }
         }
         return false;
-    }
-
-    private boolean allInstalledAppsPipAllowed(DiagReport r) {
-        boolean checked = false;
-        for (AppDiagItem item : r.appItems) {
-            if (!item.installed) continue;
-            if (!Boolean.TRUE.equals(item.pipAllowed)) return false;
-            checked = true;
-        }
-        return checked;
     }
 }

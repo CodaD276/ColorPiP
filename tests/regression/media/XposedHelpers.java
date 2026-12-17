@@ -1,6 +1,14 @@
 package de.robv.android.xposed;
 import java.lang.reflect.Method;
 public final class XposedHelpers {
+    public static float getFloatField(Object x,String k){
+        try {return x.getClass().getField(k).getFloat(x);}
+        catch(ReflectiveOperationException ex){throw new IllegalArgumentException(ex);}
+    }
+    public static int getIntField(Object x,String k){
+        try {return x.getClass().getField(k).getInt(x);}
+        catch(ReflectiveOperationException ex){throw new IllegalArgumentException(ex);}
+    }
     public static final java.util.Map<String,XC_MethodHook> registry = new java.util.HashMap<>();
     public static Class<?> findClassIfExists(String n,ClassLoader cl) {
         if (n.equals("com.android.wm.shell.pip.phone.PipTouchHandler")

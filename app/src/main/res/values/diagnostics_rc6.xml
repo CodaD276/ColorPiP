@@ -26,7 +26,9 @@
     <string name="diag_live_probe">PiP probe responded</string>
     <string name="diag_history">Earlier load recorded</string>
     <string name="diag_player_count">%1$d of %2$d players replied</string>
-    <string name="diag_no_reply">No module reply</string>
+    <string name="diag_no_reply">No reply yet</string>
+    <string name="diag_player_pending">Player status pending</string>
+    <string name="diag_player_retry">Check again while the app is playing in picture-in-picture.</string>
     <string name="diag_unavailable">Check unavailable</string>
     <string name="diag_timeout">Check timed out</string>
     <string name="diag_targets_timeout">Timed out reading the app list</string>

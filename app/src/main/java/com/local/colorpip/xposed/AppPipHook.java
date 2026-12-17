@@ -80,6 +80,7 @@ public final class AppPipHook {
         float textSize;
         float bottomPaddingFraction;
         Float appliedSize, appliedPad;
+        boolean observing;
     }
 
     private static String targetPkg;
@@ -143,11 +144,18 @@ public final class AppPipHook {
                                         || previous.frameRateSynergy != config.frameRateSynergy
                                         || previous.suppressHdrHeadroom != config.suppressHdrHeadroom
                                         || previous.edgeGuard != config.edgeGuard
+                                        || previous.hasPlaybackOverride != config.hasPlaybackOverride
                                         || previous.subtitleScalePct != config.subtitleScalePct
                                         || previous.danmakuKeep != config.danmakuKeep
                                         || previous.danmakuScalePct != config.danmakuScalePct)) {
                                     if (previous.globalEnabled && !config.globalEnabled) applyPipEffects(act, false);
                                     if (config.globalEnabled) applyPipEffects(act, true);
+                                }
+                                // Some YouTube activities consume the PiP callback before it reaches Activity.
+                                if (!inPip && YouTubeCaptions.PACKAGE.equals(targetPkg)
+                                        && (previous.globalEnabled != config.globalEnabled
+                                        || previous.hasPlaybackOverride != config.hasPlaybackOverride)) {
+                                    YouTubeCaptions.remeasure(null);
                                 }
                                 NativePipBridgeHook.onConfigChanged(config);
                             }
@@ -158,6 +166,7 @@ public final class AppPipHook {
         hookMediaCodec();
         hookSurfaceFrameRate();
         hookSubtitleViews(lpparam.classLoader);
+        if (YouTubeCaptions.PACKAGE.equals(targetPkg)) YouTubeCaptions.install(lpparam.classLoader);
         hookDanmakuFlameMaster(lpparam.classLoader);
         PipBridgeAudio.install();
         lifecycleReady = attached;
@@ -249,7 +258,10 @@ public final class AppPipHook {
         WeakReference<Activity> current = pipActivityRef;
         MAIN.post(() -> {
             Activity act = current.get();
-            if (act != null && current == pipActivityRef && config.globalEnabled && inPip) refreshOutput(act);
+            if (act != null && current == pipActivityRef && config.globalEnabled && inPip) {
+                refreshOutput(act);
+                if (adaptiveCaptions()) applySubtitleScaling(act, true);
+            }
         });
     }
 
@@ -266,6 +278,7 @@ public final class AppPipHook {
         if (enabled && config.frameRateSynergy) refreshActiveSurfaceFrameRate();
         else restoreSurfaceRates();
         applySubtitleScaling(act, enabled);
+        if (YouTubeCaptions.PACKAGE.equals(targetPkg)) YouTubeCaptions.remeasure(act);
         applyDanmakuFlameScale(enabled);
     }
 
@@ -712,48 +725,123 @@ public final class AppPipHook {
         }
     }
 
+    // Registered once per standard SubtitleView, including views created after PiP entry.
+    private static final View.OnAttachStateChangeListener SUBTITLE_ATTACH = new View.OnAttachStateChangeListener() {
+        @Override public void onViewAttachedToWindow(View v) {
+            Activity a = pipActivityRef.get();
+            if (inPip && config.globalEnabled && a != null && a.getWindow() != null
+                    && v.getRootView() == a.getWindow().getDecorView()) observeSubtitle(v, true);
+        }
+
+        @Override public void onViewDetachedFromWindow(View v) {
+            observeSubtitle(v, false);
+        }
+    };
+
+    private static final View.OnLayoutChangeListener SUBTITLE_LAYOUT = (v,l,t,r,b,ol,ot,or,ob) -> {
+        if (inPip && config.globalEnabled && v.isAttachedToWindow()) observeSubtitle(v, true);
+    };
+
     private static void registerSubtitleView(View view) {
         synchronized (SUBTITLE_VIEWS) {
+            if (SUBTITLE_VIEWS.containsKey(view)) return;
             SUBTITLE_VIEWS.put(view, new SubtitleBaseline());
         }
+        view.addOnAttachStateChangeListener(SUBTITLE_ATTACH);
+    }
+
+    private static void observeSubtitle(View view, boolean enabled) {
+        SubtitleBaseline baseline;
+        synchronized (SUBTITLE_VIEWS) { baseline = SUBTITLE_VIEWS.get(view); }
+        if (baseline != null) updateSubtitle(view, baseline, enabled);
     }
 
     private static void applySubtitleScaling(Activity act, boolean enabled) {
         View root = enabled && act.getWindow() != null ? act.getWindow().getDecorView() : null;
-        synchronized (SUBTITLE_VIEWS) {
-            for (Map.Entry<View, SubtitleBaseline> entry : SUBTITLE_VIEWS.entrySet()) {
-                View view = entry.getKey();
-                SubtitleBaseline b = entry.getValue();
-                if (view == null || (enabled && (!view.isAttachedToWindow() || root != view.getRootView()))) continue;
-                if (!enabled && b.appliedSize == null && b.appliedPad == null) continue;
-                try {
-                    int type = XposedHelpers.getIntField(view, "defaultTextSizeType");
-                    float size = XposedHelpers.getFloatField(view, "defaultTextSize");
-                    if (b.appliedSize == null || size != b.appliedSize || type != b.textSizeType) {
-                        b.textSizeType = type;
-                        b.textSize = size;
-                        b.appliedSize = null;
-                    }
-                    float target = enabled ? b.textSize * (config.subtitleScalePct / 100f) : b.textSize;
-                    if (target != size) {
-                        XposedHelpers.callMethod(view, "setTextSize", type, target);
-                        b.appliedSize = target == b.textSize ? null : target;
-                    }
-                    float pad = XposedHelpers.getFloatField(view, "bottomPaddingFraction");
-                    if (b.appliedPad == null || pad != b.appliedPad) {
-                        b.bottomPaddingFraction = pad;
-                        b.appliedPad = null;
-                    }
-                    float targetPad = enabled && config.edgeGuard
-                            ? Math.max(0.08f, Math.min(b.bottomPaddingFraction, 0.14f)) : b.bottomPaddingFraction;
-                    if (targetPad != pad) {
-                        XposedHelpers.callMethod(view, "setBottomPaddingFraction", targetPad);
-                        b.appliedPad = targetPad == b.bottomPaddingFraction ? null : targetPad;
-                    }
-                } catch (RuntimeException | LinkageError unavailable) {
-                    // No reliable original value on this player version.
+        View[] views;
+        synchronized (SUBTITLE_VIEWS) { views = SUBTITLE_VIEWS.keySet().toArray(new View[0]); }
+        for (View view : views) {
+            if (view != null && (!enabled || (view.isAttachedToWindow() && root == view.getRootView())))
+                observeSubtitle(view, enabled);
+        }
+    }
+
+    private static boolean adaptiveCaptions() {
+        // A legacy playback override may represent an explicit 140% choice.
+        return YouTubeCaptions.PACKAGE.equals(targetPkg) && !config.hasPlaybackOverride;
+    }
+
+    static boolean adaptiveCaptionWindow(View window) {
+        if (!config.globalEnabled || !adaptiveCaptions()) return false;
+        if (!inPip) return YouTubeCaptions.hasPinnedOwner(window);
+        Activity owner = pipActivityRef.get();
+        return owner != null && owner.getWindow() != null
+                && window.getRootView() == owner.getWindow().getDecorView();
+    }
+
+    private static float subtitleTarget(View v, SubtitleBaseline b, int width, int height) {
+        float requested = b.textSize * (config.subtitleScalePct / 100f);
+        if (!adaptiveCaptions()) return requested;
+        // Media3 fraction types use different reference heights, even with letterboxing.
+        int unit = b.textSizeType == 0 ? height : b.textSizeType == 1 ? v.getHeight() : 1;
+        float w = width, h = height;
+        CodecSession video = activeVideo;
+        Surface output = pipOutput.get();
+        if (video != null && !video.retired && output != null && output == video.surfaceRef.get()) {
+            int vw = video.width, vh = video.height;
+            if (vw > 0 && vh > 0) {
+                w = Math.min(w, height * ((float) vw / vh));
+                h = Math.min(h, width * ((float) vh / vw));
+            }
+        }
+        // Limit only our added magnification, never shrink the player's accessible font.
+        // Fade out this limit over the transition from compact to expanded windows.
+        float dp = Math.max(w, h) / v.getResources().getDisplayMetrics().density;
+        float t = Math.max(0f, Math.min(1f, (dp - 240f) / 80f));
+        float ceiling = Math.min(w / 16f, h / 10f) / unit;
+        float compact = Math.min(requested, Math.max(b.textSize, ceiling));
+        return compact + (requested - compact) * t * t * (3f - 2f * t);
+    }
+
+    private static void updateSubtitle(View view, SubtitleBaseline b, boolean enabled) {
+        if (enabled != b.observing) {
+            b.observing = enabled;
+            if (enabled) view.addOnLayoutChangeListener(SUBTITLE_LAYOUT);
+            else view.removeOnLayoutChangeListener(SUBTITLE_LAYOUT);
+        }
+        if (!enabled && b.appliedSize == null && b.appliedPad == null) return;
+        int width = view.getWidth() - view.getPaddingLeft() - view.getPaddingRight();
+        int height = view.getHeight() - view.getPaddingTop() - view.getPaddingBottom();
+        if (enabled && (height <= 0 || width <= 0)) return;
+        try {
+            int type = XposedHelpers.getIntField(view, "defaultTextSizeType");
+            float size = XposedHelpers.getFloatField(view, "defaultTextSize");
+            if (b.appliedSize == null || size != b.appliedSize || type != b.textSizeType) {
+                b.textSizeType = type;
+                b.textSize = size;
+                b.appliedSize = null;
+            }
+            if (type >= 0 && type <= 2 && Float.isFinite(size) && size > 0) {
+                float target = enabled ? subtitleTarget(view, b, width, height) : b.textSize;
+                if (target != size && Float.isFinite(target)) {
+                    XposedHelpers.callMethod(view, "setTextSize", type, target);
+                    b.appliedSize = target == b.textSize ? null : target;
                 }
             }
+            float pad = XposedHelpers.getFloatField(view, "bottomPaddingFraction");
+            if (b.appliedPad == null || pad != b.appliedPad) {
+                b.bottomPaddingFraction = pad;
+                b.appliedPad = null;
+            }
+            if (!Float.isFinite(pad) || pad < 0f || pad > 1f) return;
+            float targetPad = enabled && config.edgeGuard
+                    ? Math.max(0.08f, Math.min(b.bottomPaddingFraction, 0.14f)) : b.bottomPaddingFraction;
+            if (targetPad != pad) {
+                XposedHelpers.callMethod(view, "setBottomPaddingFraction", targetPad);
+                b.appliedPad = targetPad == b.bottomPaddingFraction ? null : targetPad;
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            // No reliable original value on this player version.
         }
     }
 
